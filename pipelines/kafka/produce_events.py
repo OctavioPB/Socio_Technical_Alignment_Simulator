@@ -21,8 +21,7 @@ import os
 import random
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
-from itertools import combinations
+from datetime import UTC, datetime, timedelta
 
 from aiokafka import AIOKafkaProducer
 from neo4j import AsyncGraphDatabase
@@ -66,7 +65,7 @@ async def fetch_engineer_ids() -> list[str]:
 def _ts_ms(days_ago_max: int = 90) -> int:
     """Random timestamp within the last N days, as epoch milliseconds."""
     delta = timedelta(days=random.uniform(0, days_ago_max))
-    dt = datetime.now(tz=timezone.utc) - delta
+    dt = datetime.now(tz=UTC) - delta
     return int(dt.timestamp() * 1000)
 
 

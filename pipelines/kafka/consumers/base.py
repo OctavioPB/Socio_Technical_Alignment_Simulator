@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -62,7 +61,12 @@ class BaseTelemetryConsumer(ABC):
         await self._consumer.start()
         await self._producer.start()
         self._running = True
-        logger.info("Consumer started topic=%s group=%s dlq=%s", self.topic, self.group_id, self.dlq_topic)
+        logger.info(
+            "Consumer started topic=%s group=%s dlq=%s",
+            self.topic,
+            self.group_id,
+            self.dlq_topic,
+        )
 
     async def stop(self) -> None:
         self._running = False

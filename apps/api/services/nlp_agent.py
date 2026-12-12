@@ -129,7 +129,9 @@ _EXTRACT_TOOL: dict = {
                     "properties": {
                         "skill": {
                             "type": "string",
-                            "description": "Lowercase canonical skill name (e.g. 'python', 'nextjs').",
+                            "description": (
+                                "Lowercase canonical skill name (e.g. 'python', 'nextjs')."
+                            ),
                         },
                         "proficiency": {
                             "type": "string",

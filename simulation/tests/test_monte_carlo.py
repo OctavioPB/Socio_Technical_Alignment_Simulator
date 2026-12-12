@@ -237,3 +237,86 @@ class TestPerformance:
             f"Performance regression: 1 000 iters on 50-node graph took"
             f" {elapsed:.2f}s (limit: 2.00s)"
         )
+
+
+# ── Stochastic topology (ADR-006) ─────────────────────────────────────────────
+
+_METRICS = ("closeness_centrality", "silo_risk_score", "betweenness_delta", "time_to_value_weeks")
+
+
+def _without_result_id(result: object) -> dict:
+    dump = result.model_dump()  # type: ignore[attr-defined]
+    dump.pop("result_id")
+    return dump
+
+
+class TestStochasticTopology:
+    def test_every_metric_has_nonzero_spread(self) -> None:
+        """Regression: before ADR-006 every metric had std = 0 (degenerate CIs)."""
+        result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=500, seed=7)
+        for name in _METRICS:
+            dist = getattr(result, name)
+            assert dist.std > 0, f"{name} has zero spread"
+            assert dist.percentiles["p5"] < dist.percentiles["p95"], name
+
+    def test_hop_count_mode_still_varies(self) -> None:
+        """alpha=0 ignores weights, but edges can still vanish → spread remains."""
+        result = _engine.run(
+            _make_snapshot(), _make_candidate(), n_iterations=300, seed=7, alpha=0.0
+        )
+        assert result.closeness_centrality.std > 0
+
+    def test_closeness_samples_within_unit_interval(self) -> None:
+        result = _engine.run(_make_snapshot(20), _make_candidate(), n_iterations=300, seed=3)
+        p = result.closeness_centrality.percentiles
+        assert p["p5"] >= 0.0
+        assert p["p95"] <= 1.0
+
+    def test_full_result_is_deterministic(self) -> None:
+        r1 = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=200, seed=11)
+        r2 = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=200, seed=11)
+        assert _without_result_id(r1) == _without_result_id(r2)
+
+    def test_result_does_not_depend_on_neo4j_return_order(self) -> None:
+        snapshot = _make_snapshot()
+        shuffled = snapshot.model_copy(
+            update={
+                "nodes": list(reversed(snapshot.nodes)),
+                "edges": list(reversed(snapshot.edges)),
+            }
+        )
+        r1 = _engine.run(snapshot, _make_candidate(), n_iterations=200, seed=5)
+        r2 = _engine.run(shuffled, _make_candidate(), n_iterations=200, seed=5)
+        assert _without_result_id(r1) == _without_result_id(r2)
+
+    def test_sample_counts_are_reported(self) -> None:
+        result = _engine.run(
+            _make_snapshot(), _make_candidate(), n_iterations=300, seed=0, betweenness_samples=40
+        )
+        assert result.closeness_centrality.n_samples == 300
+        assert result.time_to_value_weeks.n_samples == 300
+        assert result.betweenness_delta.n_samples == 40
+
+    def test_provenance_recorded(self) -> None:
+        result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=50, seed=0)
+        assert result.engine_version == "2.0.0"
+        assert result.distance_alpha == pytest.approx(0.5)
+
+    def test_isolated_candidate_has_zero_betweenness_delta(self) -> None:
+        isolated = CandidateInsert(
+            id="cand_isolated", name="Isolated", skills=["cobol"], team_id="platform"
+        )
+        result = _engine.run(_make_snapshot(), isolated, n_iterations=100, seed=0)
+        assert result.betweenness_delta.mean == pytest.approx(0.0)
+        assert result.topology_change_map == {}
+        assert result.edge_presence == {}
+
+    def test_edge_presence_matches_poisson_zero_probability(self) -> None:
+        """A candidate edge with λ = shared skills = 1 is absent with prob e^-1."""
+        import math
+
+        snapshot = _make_snapshot(n_engineers=10, seed=0)
+        candidate = _make_candidate(skills=["python"])  # every overlap is exactly 1
+        result = _engine.run(snapshot, candidate, n_iterations=4_000, seed=1)
+        for presence in result.edge_presence.values():
+            assert presence == pytest.approx(1 - math.exp(-1), abs=0.03)

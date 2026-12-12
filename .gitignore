@@ -44,3 +44,6 @@ Thumbs.db
 .vscode/
 .idea/
 planning/
+*.tsbuildinfo
+test-results/
+playwright-report/

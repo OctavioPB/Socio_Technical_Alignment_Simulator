@@ -7,12 +7,12 @@ GET  /candidates/{candidate_id}   — retrieve one profile by ID
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import uuid
 from typing import Annotated
 
 import anthropic as _anthropic
-
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
@@ -87,18 +87,18 @@ async def extract(request: Request, body: ExtractRequest) -> CandidateProfile:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Anthropic API key is missing or invalid. Set ANTHROPIC_API_KEY in .env.",
-        )
+        ) from None
     except _anthropic.APIError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Claude API error: {exc}",
-        )
+        ) from exc
     except Exception as exc:
         logger.exception("Unexpected error during candidate extraction")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Extraction failed: {exc}",
-        )
+        ) from exc
 
     # Persist profile for later retrieval by candidate_id
     client = await _redis()
@@ -141,10 +141,8 @@ async def list_candidates(
         for cid in list(ids)[:limit]:
             raw = await client.get(_CANDIDATE_KEY.format(cid))
             if raw:
-                try:
+                with contextlib.suppress(Exception):
                     profiles.append(CandidateProfile.model_validate_json(raw))
-                except Exception:
-                    pass
         # Sort newest first by extracted_at
         profiles.sort(key=lambda p: p.extracted_at, reverse=True)
         return profiles[:limit]

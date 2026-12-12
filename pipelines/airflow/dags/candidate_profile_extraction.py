@@ -165,8 +165,8 @@ def stas_candidate_profile_extract() -> None:
         Falls back to static skills if the NLP agent fails (network or API
         errors should not block the pipeline).
         """
-        import sys
         import pathlib
+        import sys
 
         # Make apps package importable inside the Airflow container.
         # The repo root is mounted at /opt/airflow/dags/repo (see docker-compose).

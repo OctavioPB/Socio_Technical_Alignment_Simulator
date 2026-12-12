@@ -21,6 +21,9 @@ class MetricDistribution(BaseModel):
     std: float
     ci_95: tuple[float, float]  # (lower, upper) 95% confidence interval
     percentiles: dict[str, float]  # keys: "p5", "p25", "p50", "p75", "p95"
+    # Number of Monte Carlo samples behind this summary (may be < n_iterations for
+    # metrics computed on a subsample, e.g. betweenness).  None on legacy results.
+    n_samples: int | None = None
 
 
 class SkillGapMatch(BaseModel):
@@ -40,6 +43,9 @@ class SimulationResult(BaseModel):
     snapshot_id: str
     n_iterations: int
     seed: int
+    # Provenance (ADR-006): results from different engine versions are not comparable.
+    engine_version: str = "1.0.0"
+    distance_alpha: float | None = None
 
     # ── Metric distributions (one per simulated quantity) ────────────────────
     closeness_centrality: MetricDistribution
@@ -51,8 +57,11 @@ class SimulationResult(BaseModel):
     knowledge_gap_coverage: list[SkillGapMatch]
 
     # ── Edge-level topology prediction ───────────────────────────────────────
-    # key: "source_id->target_id", value: predicted mean weight change
+    # key: "candidate_id->peer_id", value: mean simulated weight of the new edge
+    # (0 when the edge never formed in any iteration)
     topology_change_map: dict[str, float]
+    # key: "candidate_id->peer_id", value: fraction of iterations the edge existed
+    edge_presence: dict[str, float] = Field(default_factory=dict)
 
 
 class SimulationRequest(BaseModel):

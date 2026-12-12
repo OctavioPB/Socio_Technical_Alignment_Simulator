@@ -237,7 +237,7 @@ export default function AdminPage() {
   const [statsLoading, setStatsLoading] = useState(true)
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [log, setLog] = useState<LogEntry[]>([])
-  const [confirmTarget, setConfirmTarget] = useState<"graph" | "redis" | null>(null)
+  const [confirmTarget, setConfirmTarget] = useState<"graph" | "redis" | "reset" | null>(null)
 
   const addLog = useCallback((level: LogEntry["level"], message: string) => {
     const ts = new Date().toLocaleTimeString("en-US", { hour12: false })

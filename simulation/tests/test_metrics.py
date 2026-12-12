@@ -6,16 +6,14 @@ Hypothesis strategies generate random graphs; fixtures cover edge cases.
 
 from __future__ import annotations
 
-import time
-
 import networkx as nx
 import numpy as np
 import pytest
-from hypothesis import given, settings as h_settings
+from hypothesis import given
+from hypothesis import settings as h_settings
 from hypothesis import strategies as st
 
 from simulation import metrics as m
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -186,3 +184,118 @@ class TestMakeDistribution:
         samples = np.random.default_rng(1).random(500)
         dist = m.make_distribution(samples)
         assert dist["ci_95"][0] <= dist["mean"] <= dist["ci_95"][1]
+
+
+# ── Weight → distance conversion (ADR-006) ────────────────────────────────────
+
+
+class TestEdgeDistance:
+    def test_strongest_tie_has_length_one(self) -> None:
+        assert m.edge_distance(10.0, w_ref=10.0, alpha=1.0) == pytest.approx(1.0)
+
+    def test_weaker_tie_is_longer(self) -> None:
+        assert m.edge_distance(2.0, w_ref=10.0, alpha=1.0) == pytest.approx(5.0)
+        assert m.edge_distance(2.0, w_ref=10.0, alpha=0.5) == pytest.approx(5.0**0.5)
+
+    def test_alpha_zero_is_hop_count(self) -> None:
+        assert m.edge_distance(1.0, w_ref=50.0, alpha=0.0) == pytest.approx(1.0)
+
+    def test_weights_above_reference_saturate(self) -> None:
+        assert m.edge_distance(80.0, w_ref=10.0, alpha=1.0) == pytest.approx(1.0)
+
+    def test_non_positive_weight_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            m.edge_distance(0.0, w_ref=10.0)
+
+    @given(
+        w=st.floats(min_value=0.01, max_value=1e4),
+        bump=st.floats(min_value=0.0, max_value=1e4),
+        alpha=st.floats(min_value=0.0, max_value=2.0),
+    )
+    def test_monotone_and_at_least_one(self, w: float, bump: float, alpha: float) -> None:
+        w_ref = 1e4
+        d_low = m.edge_distance(w, w_ref, alpha)
+        d_high = m.edge_distance(w + bump, w_ref, alpha)
+        assert d_low >= 1.0 - 1e-12
+        assert d_high <= d_low + 1e-12  # stronger collaboration never lengthens an edge
+
+
+class TestWeightedSemantics:
+    def test_betweenness_routes_through_strong_ties(self) -> None:
+        """a–b weak direct tie; a–c–b strong ties.  Knowledge flows through c.
+
+        Before ADR-006 the weight was read as a length, so the weak direct tie
+        looked shortest and c had zero betweenness — the meaning was inverted.
+        """
+        G = nx.Graph()
+        G.add_edge("a", "b", weight=1.0)
+        G.add_edge("a", "c", weight=10.0)
+        G.add_edge("c", "b", weight=10.0)
+        H = m.with_distances(G, alpha=1.0)
+        bc = nx.betweenness_centrality(H, weight=m.DISTANCE_ATTR, normalized=False)
+        assert bc["c"] == pytest.approx(1.0)
+
+    def test_hub_with_strong_ties_scores_one(self) -> None:
+        G = nx.star_graph(5)
+        for u, v in G.edges:
+            G[u][v]["weight"] = 7.0
+        H = m.with_distances(G, alpha=1.0)
+        assert m.closeness_centrality(H, 0, distance=m.DISTANCE_ATTR) == pytest.approx(1.0)
+
+    def test_weak_ties_lower_closeness(self) -> None:
+        G = nx.star_graph(5)
+        for u, v in G.edges:
+            G[u][v]["weight"] = 10.0
+        G[0][1]["weight"] = 1.0
+        H = m.with_distances(G, alpha=1.0)
+        assert m.closeness_centrality(H, 0, distance=m.DISTANCE_ATTR) < 1.0
+
+    @given(
+        n=st.integers(min_value=2, max_value=25),
+        seed=st.integers(min_value=0, max_value=9999),
+        alpha=st.floats(min_value=0.0, max_value=2.0),
+    )
+    @h_settings(max_examples=100, deadline=5_000)
+    def test_weighted_closeness_in_unit_interval(self, n: int, seed: int, alpha: float) -> None:
+        G = m.with_distances(_random_connected_graph(n, seed), alpha=alpha)
+        cc = m.closeness_centrality(G, list(G.nodes)[0], distance=m.DISTANCE_ATTR)
+        assert 0.0 <= cc <= 1.0 + 1e-12
+
+    @given(
+        n=st.integers(min_value=3, max_value=20),
+        seed=st.integers(min_value=0, max_value=9999),
+        factor=st.floats(min_value=1.0, max_value=5.0),
+    )
+    @h_settings(max_examples=100, deadline=5_000)
+    def test_strengthening_an_edge_never_lowers_closeness(
+        self, n: int, seed: int, factor: float
+    ) -> None:
+        G = _random_connected_graph(n, seed)
+        v = list(G.nodes)[0]
+        w_ref = 10.0 * 5.0  # fixed reference so both graphs share one scale
+        before = m.closeness_centrality(
+            m.with_distances(G, w_ref=w_ref), v, distance=m.DISTANCE_ATTR
+        )
+        u, x = next(iter(G.edges))
+        G[u][x]["weight"] *= factor
+        after = m.closeness_centrality(
+            m.with_distances(G, w_ref=w_ref), v, distance=m.DISTANCE_ATTR
+        )
+        assert after >= before - 1e-12
+
+    def test_isolated_candidate_has_zero_weighted_betweenness_delta(self) -> None:
+        G = m.with_distances(_random_connected_graph(8, 1))
+        G.add_node("isolated")
+        assert m.betweenness_centrality_delta(
+            G, "isolated", distance=m.DISTANCE_ATTR
+        ) == pytest.approx(0.0)
+
+    def test_weakening_a_triangle_edge_lowers_weighted_clustering(self) -> None:
+        G = nx.complete_graph(3)
+        for u, v in G.edges:
+            G[u][v]["weight"] = 10.0
+        strong = m.average_weighted_clustering(m.with_distances(G, w_ref=10.0), m.NORM_WEIGHT_ATTR)
+        G[0][1]["weight"] = 1.0
+        weak = m.average_weighted_clustering(m.with_distances(G, w_ref=10.0), m.NORM_WEIGHT_ATTR)
+        assert strong == pytest.approx(1.0)
+        assert weak < strong

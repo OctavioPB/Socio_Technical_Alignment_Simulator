@@ -37,7 +37,7 @@ async def stats(driver: AsyncDriver = Depends(_get_driver)) -> dict:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Stats query failed: {exc}",
-        )
+        ) from exc
 
 
 @router.post(
@@ -60,7 +60,7 @@ async def seed(driver: AsyncDriver = Depends(_get_driver)) -> dict:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Seed failed: {exc}",
-        )
+        ) from exc
 
 
 @router.delete(
@@ -79,7 +79,7 @@ async def delete_graph(driver: AsyncDriver = Depends(_get_driver)) -> dict:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Clear failed: {exc}",
-        )
+        ) from exc
 
 
 @router.delete(
@@ -97,10 +97,10 @@ async def delete_redis_cache() -> dict:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
-        )
+        ) from exc
     except Exception as exc:
         logger.exception("Redis clear failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Redis clear failed: {exc}",
-        )
+        ) from exc

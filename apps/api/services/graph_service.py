@@ -174,7 +174,9 @@ class GraphService:
                 """,
                 {"name": graph_name},
             )
-            closeness_map = {r["engineer_id"]: r["closeness"] for r in await closeness_result.data()}
+            closeness_map = {
+                r["engineer_id"]: r["closeness"] for r in await closeness_result.data()
+            }
 
             betweenness_result = await session.run(
                 """

@@ -4,6 +4,11 @@ No Monte Carlo: removal impact is a structural fact about the graph, not a
 probabilistic prediction.  Poisson weight variance matters for integration
 forecasting (candidate simulation); it is not relevant when asking "what
 happens to the graph topology if this edge set permanently disappears."
+
+Edge weights are collaboration strength; path metrics use the same strength→length
+conversion as the simulation engine (ADR-006, simulation.metrics.with_distances), so a
+strong tie is a short path.  The length scale (w_ref) is fixed on the full team graph,
+so before/after-removal values are comparable.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from apps.api.models.graph_models import (
     TeamRisk,
 )
 from apps.api.services.graph_service import GraphService
+from simulation.metrics import DISTANCE_ATTR, with_distances
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +39,7 @@ _BUS_FACTOR_THRESHOLD = 15.0   # % drop that qualifies an engineer as a single-p
 
 
 def _to_nx(snapshot: GraphSnapshot) -> nx.Graph:
+    """Team graph with summed weights plus ``dist`` lengths (strong tie = short)."""
     G: nx.Graph = nx.Graph()
     for node in snapshot.nodes:
         G.add_node(node.id, name=node.name, skills=node.skills, seniority=node.seniority)
@@ -41,7 +48,7 @@ def _to_nx(snapshot: GraphSnapshot) -> nx.Graph:
             G[edge.source_id][edge.target_id]["weight"] += float(edge.weight)
         else:
             G.add_edge(edge.source_id, edge.target_id, weight=float(edge.weight))
-    return G
+    return with_distances(G)
 
 
 # ── Attrition impact ──────────────────────────────────────────────────────────
@@ -58,8 +65,8 @@ def _compute_attrition(snapshot: GraphSnapshot, engineer_id: str) -> AttritionRe
         raise ValueError(f"Engineer '{engineer_id}' not found in snapshot nodes")
 
     # Baseline
-    baseline_cc = nx.closeness_centrality(G)
-    baseline_bc = nx.betweenness_centrality(G, normalized=True, weight="weight")
+    baseline_cc = nx.closeness_centrality(G, distance=DISTANCE_ATTR)
+    baseline_bc = nx.betweenness_centrality(G, normalized=True, weight=DISTANCE_ATTR)
     baseline_components = nx.number_connected_components(G)
 
     peers = [n for n in snapshot.nodes if n.id != engineer_id]
@@ -69,8 +76,8 @@ def _compute_attrition(snapshot: GraphSnapshot, engineer_id: str) -> AttritionRe
     G_after = G.copy()
     G_after.remove_node(engineer_id)
 
-    post_cc = nx.closeness_centrality(G_after)
-    post_bc = nx.betweenness_centrality(G_after, normalized=True, weight="weight")
+    post_cc = nx.closeness_centrality(G_after, distance=DISTANCE_ATTR)
+    post_bc = nx.betweenness_centrality(G_after, normalized=True, weight=DISTANCE_ATTR)
     post_components = nx.number_connected_components(G_after)
 
     post_avg = float(np.mean([post_cc.get(n.id, 0.0) for n in peers])) if peers else 0.0
@@ -132,8 +139,8 @@ async def run_attrition_analysis(
 def _compute_team_risk(snapshot: GraphSnapshot) -> TeamRisk:
     G = _to_nx(snapshot)
 
-    baseline_cc = nx.closeness_centrality(G)
-    baseline_bc = nx.betweenness_centrality(G, normalized=True, weight="weight")
+    baseline_cc = nx.closeness_centrality(G, distance=DISTANCE_ATTR)
+    baseline_bc = nx.betweenness_centrality(G, normalized=True, weight=DISTANCE_ATTR)
     baseline_avg = float(np.mean(list(baseline_cc.values()))) if baseline_cc else 0.0
 
     bw_values = list(baseline_bc.values())
@@ -147,7 +154,7 @@ def _compute_team_risk(snapshot: GraphSnapshot) -> TeamRisk:
         G_after.remove_node(eng.id)
 
         if G_after.nodes:
-            post_cc = nx.closeness_centrality(G_after)
+            post_cc = nx.closeness_centrality(G_after, distance=DISTANCE_ATTR)
             post_avg = float(np.mean(list(post_cc.values())))
         else:
             post_avg = 0.0

@@ -21,11 +21,11 @@ from datetime import timedelta
 
 from airflow.decorators import dag, task
 from airflow.utils.dates import days_ago
+from kafka_offset_range import KafkaOffsetRangeOperator
 
 # Operators are mounted as Airflow plugins (/opt/airflow/plugins).
 # In tests, the conftest adds the operators directory to sys.path.
 from neo4j_snapshot import Neo4jSnapshotOperator
-from kafka_offset_range import KafkaOffsetRangeOperator
 
 _PR_REVIEWED_TOPIC = "stas.github.pr.reviewed"
 

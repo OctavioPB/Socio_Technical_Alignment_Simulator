@@ -125,7 +125,7 @@ async def run_simulation_stream(
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=0.5)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Keep the connection alive while simulation runs
                 yield ": keepalive\n\n"
                 continue

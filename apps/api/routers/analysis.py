@@ -39,13 +39,13 @@ async def attrition_impact(
     try:
         return await run_attrition_analysis(driver, body.team_id, body.engineer_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Attrition analysis failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Analysis failed: {exc}",
-        )
+        ) from exc
 
 
 @router.get(
@@ -66,10 +66,10 @@ async def team_risk(
     try:
         return await run_team_risk_analysis(driver, team_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Team risk analysis failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Risk analysis failed: {exc}",
-        )
+        ) from exc

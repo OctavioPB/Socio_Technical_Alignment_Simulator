@@ -553,7 +553,7 @@ function EngineeringView() {
         <Eyebrow>NLP pipeline</Eyebrow>
         <h2 style={h2}>Structured extraction via Claude tool use — no free-text parsing.</h2>
         <p style={prose}>
-          The NLP agent uses the Anthropic API's tool use feature to force output into a typed schema. The
+          The NLP agent uses the Anthropic API&apos;s tool use feature to force output into a typed schema. The
           model fills an <code style={{ fontFamily: "Courier New", fontSize: 13 }}>extract_candidate_profile</code>{" "}
           tool call with structured JSON, which is validated by a Pydantic v2 model before being persisted.
           A semaphore limits concurrent Claude calls to five to stay within rate limits.

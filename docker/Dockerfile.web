@@ -13,7 +13,7 @@ CMD ["npm", "run", "dev"]
 # ─── Builder ───────────────────────────────────────────────────────────────────
 FROM base AS builder
 COPY . .
-RUN npm run build
+RUN mkdir -p public && npm run build
 
 # ─── Production ────────────────────────────────────────────────────────────────
 FROM node:20-alpine AS prod

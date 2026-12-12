@@ -15,7 +15,7 @@ import hmac
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 
 from aiokafka import AIOKafkaProducer
@@ -42,7 +42,7 @@ def _get_producer(request: Request) -> AIOKafkaProducer | None:
 
 
 def _now_ms() -> int:
-    return int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+    return int(datetime.now(tz=UTC).timestamp() * 1000)
 
 
 # ─── GitHub ───────────────────────────────────────────────────────────────────
@@ -52,12 +52,18 @@ def _verify_github_signature(body: bytes, signature_header: str | None) -> None:
     if not GITHUB_WEBHOOK_SECRET:
         return  # skip validation in dev if secret not configured
     if not signature_header or not signature_header.startswith("sha256="):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing GitHub signature.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing GitHub signature.",
+        )
     expected = "sha256=" + hmac.new(
         GITHUB_WEBHOOK_SECRET.encode(), body, hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(expected, signature_header):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid GitHub signature.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid GitHub signature.",
+        )
 
 
 @router.post("/github/webhook", status_code=status.HTTP_202_ACCEPTED)
@@ -89,7 +95,10 @@ async def receive_github_webhook(
     pr_number = payload.get("pull_request", {}).get("number", 0)
 
     if not reviewer_id or not author_id:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Missing reviewer or author.")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Missing reviewer or author.",
+        )
 
     event = {
         "event_id": str(uuid.uuid4()),
@@ -118,17 +127,26 @@ def _verify_slack_signature(body: bytes, timestamp: str | None, signature: str |
     if not SLACK_SIGNING_SECRET:
         return
     if not timestamp or not signature:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing Slack signature headers.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing Slack signature headers.",
+        )
     # Replay attack guard: reject requests older than 5 minutes
     import time
     if abs(time.time() - float(timestamp)) > 300:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Slack request timestamp too old.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Slack request timestamp too old.",
+        )
     sig_basestring = f"v0:{timestamp}:{body.decode()}"
     expected = "v0=" + hmac.new(
         SLACK_SIGNING_SECRET.encode(), sig_basestring.encode(), hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(expected, signature):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Slack signature.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Slack signature.",
+        )
 
 
 @router.post("/slack/webhook", status_code=status.HTTP_202_ACCEPTED)
@@ -184,7 +202,9 @@ async def receive_slack_event(
 
     producer = _get_producer(request)
     if producer:
-        await producer.send_and_wait(topics.SLACK_THREAD_RESOLVED, serialize(record, SLACK_THREAD_SCHEMA))
+        await producer.send_and_wait(
+            topics.SLACK_THREAD_RESOLVED, serialize(record, SLACK_THREAD_SCHEMA)
+        )
         logger.info("Slack resolved thread produced: helper=%s asker=%s", helper_id, asker_id)
     else:
         logger.warning("Kafka producer unavailable — event not published.")
@@ -246,7 +266,9 @@ async def receive_jira_webhook(
 
     producer = _get_producer(request)
     if producer:
-        await producer.send_and_wait(topics.JIRA_TICKET_BLOCKED, serialize(record, JIRA_BLOCK_SCHEMA))
+        await producer.send_and_wait(
+            topics.JIRA_TICKET_BLOCKED, serialize(record, JIRA_BLOCK_SCHEMA)
+        )
         logger.info("Jira block event produced: blocker=%s blocked=%s", blocker_id, blocked_id)
     else:
         logger.warning("Kafka producer unavailable — event not published.")

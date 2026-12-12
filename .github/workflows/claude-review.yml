@@ -1,0 +1,63 @@
+name: Claude PR Review
+
+# Automated review on every non-draft PR. Uses the project subagents in .claude/agents/
+# and the rules in CLAUDE.md. Requires repo secret ANTHROPIC_API_KEY.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "**/package-lock.json"
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Skip drafts, Dependabot (no secrets on its PRs) and forks (no secrets either).
+    if: |
+      !github.event.pull_request.draft &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          track_progress: true
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request for the Socio-Technical Alignment Simulator (STAS).
+            Read CLAUDE.md first. Then route the review by what the diff touches,
+            delegating to the matching subagent in .claude/agents/:
+
+            - simulation/**, centrality / Monte Carlo code, docs/math/** → graph-math-reviewer
+            - apps/api/** (routers, auth, rate limits, webhooks, logging) → api-security-auditor
+            - Cypher strings, graph/migrations/**, graph/schema/**    → neo4j-cypher-specialist
+            - pipelines/kafka/**, pipelines/airflow/**, *.avsc         → pipeline-engineer
+            - apps/web/**                                               → frontend-graph-engineer
+
+            Report only real problems: correctness bugs, security issues, broken
+            invariants from CLAUDE.md, missing tests for changed behaviour. No style nits
+            (ruff/eslint already run in CI). Do not restate what the PR does.
+
+            Post specific issues as inline comments with
+            mcp__github_inline_comment__create_inline_comment. Finish with ONE short
+            top-level summary via `gh pr comment` (verdict + count of issues by severity).
+            If you find nothing, say so in one line.
+          claude_args: |
+            --allowedTools "Task,Read,Glob,Grep,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"

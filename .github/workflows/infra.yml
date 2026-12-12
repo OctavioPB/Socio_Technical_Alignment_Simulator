@@ -1,0 +1,89 @@
+name: Infra Validation
+
+on:
+  pull_request:
+    paths:
+      - "k8s/**"
+      - "docker/**"
+      - "docker-compose.yml"
+      - "pipelines/airflow/**"
+      - ".github/workflows/infra.yml"
+  push:
+    branches: [master]
+    paths:
+      - "k8s/**"
+      - "docker/**"
+      - "docker-compose.yml"
+      - "pipelines/airflow/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ─── Helm chart + raw k8s manifests ──────────────────────────────────────────
+  kubernetes:
+    name: Helm + k8s manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz \
+            | tar xz -C /usr/local/bin kubeconform
+      - name: helm lint
+        run: helm lint k8s/helm/
+      - name: helm template | kubeconform
+        run: |
+          helm template stas k8s/helm/ --namespace stas \
+            | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.29.0
+      - name: kubeconform raw manifests
+        run: |
+          find k8s -name '*.yaml' -not -path 'k8s/helm/*' -print0 \
+            | xargs -0 kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.29.0
+
+  # ─── Dockerfiles + Compose + Prometheus config ───────────────────────────────
+  containers:
+    name: Dockerfiles + Compose
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: docker/Dockerfile.api
+          failure-threshold: error
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: docker/Dockerfile.web
+          failure-threshold: error
+      - name: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+      - name: promtool check config
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/docker/prometheus:/cfg:ro" \
+            prom/prometheus:v2.51.2 check config /cfg/prometheus.yml
+
+  # ─── Airflow DAG integrity (import errors, cycles) ───────────────────────────
+  airflow-dags:
+    name: Airflow DAG integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Airflow 2.8 (constraints) + STAS
+        run: |
+          pip install "apache-airflow==2.8.0" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.8.0/constraints-3.11.txt"
+          pip install -e ".[dev]"
+      - name: DagBag import check + operator tests
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+          AIRFLOW__CORE__UNIT_TEST_MODE: "true"
+        run: |
+          airflow db migrate
+          pytest tests/airflow -v

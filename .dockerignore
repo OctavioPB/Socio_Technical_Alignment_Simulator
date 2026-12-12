@@ -1,0 +1,14 @@
+# API image build context (repo root). Dockerfile.api copies only what it needs;
+# this keeps secrets and heavy folders out of the build context.
+.git
+.env
+.env.*
+!.env.example
+node_modules
+apps/web
+planning
+k8s
+**/__pycache__
+**/.pytest_cache
+.coverage
+coverage.xml

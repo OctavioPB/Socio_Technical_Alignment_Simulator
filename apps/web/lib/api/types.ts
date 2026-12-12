@@ -94,6 +94,7 @@ export interface MetricDistribution {
   std: number
   ci_95: [number, number]
   percentiles: Record<string, number>  // p5, p25, p50, p75, p95
+  n_samples?: number | null  // samples behind this summary (betweenness uses a subsample)
 }
 
 export interface SkillGapMatch {
@@ -109,12 +110,15 @@ export interface SimulationResult {
   snapshot_id: string
   n_iterations: number
   seed: number
+  engine_version?: string  // results from different engine versions are not comparable
+  distance_alpha?: number | null
   closeness_centrality: MetricDistribution
   betweenness_delta: MetricDistribution
   silo_risk_score: MetricDistribution
   time_to_value_weeks: MetricDistribution
   knowledge_gap_coverage: SkillGapMatch[]
-  topology_change_map: Record<string, number>
+  topology_change_map: Record<string, number>  // "cand->peer": mean simulated edge weight
+  edge_presence?: Record<string, number>  // "cand->peer": share of iterations the edge existed
 }
 
 // ── react-force-graph-2d graph data shapes ────────────────────────────────────
