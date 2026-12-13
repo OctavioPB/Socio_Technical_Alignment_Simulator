@@ -1,19 +1,23 @@
 /**
  * Graph API client.
- * All fetch calls go through here — never fetch() directly in components.
- * Works in both Server Component (direct API URL) and Client Component (same URL) contexts.
+ * Client-side: requests carry the Clerk session token via authFetch (ADR-005).
+ * Server Components must use serverFetch from ./http-server instead.
  */
 
 import type {
   CentralityScore,
   GraphSnapshot,
+  CongruenceReport,
+  MultiplexReport,
   SnapshotMeta,
+  TemporalReachability,
 } from "./types"
+import { authFetch } from "@/lib/api/http"
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await authFetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -71,4 +75,38 @@ export async function getCentralityScores(
  */
 export async function listTeams(): Promise<string[]> {
   return apiFetch<string[]>("/graph/teams", { next: { revalidate: 60 } })
+}
+
+// ── Multiplex diagnostics (ADR-009) ──────────────────────────────────────────
+
+/** Per-layer ties and versatility (multiplex PageRank) of every engineer. */
+export async function getMultiplexReport(teamId: string): Promise<MultiplexReport> {
+  return apiFetch<MultiplexReport>(
+    `/analysis/teams/${encodeURIComponent(teamId)}/multiplex`,
+    { cache: "no-store" },
+  )
+}
+
+/** Socio-technical congruence: required vs actual coordination (ADR-010). */
+export async function getCongruence(teamId: string): Promise<CongruenceReport> {
+  return apiFetch<CongruenceReport>(
+    `/analysis/teams/${encodeURIComponent(teamId)}/congruence`,
+    { cache: "no-store" },
+  )
+}
+
+/** Days information from `sourceId` takes to reach each teammate (time-respecting paths). */
+export async function getReachability(
+  teamId: string,
+  sourceId: string,
+  since?: string,
+  until?: string,
+): Promise<TemporalReachability> {
+  const params = new URLSearchParams({ source_id: sourceId })
+  if (since) params.set("since", since)
+  if (until) params.set("until", until)
+  return apiFetch<TemporalReachability>(
+    `/analysis/teams/${encodeURIComponent(teamId)}/reachability?${params}`,
+    { cache: "no-store" },
+  )
 }

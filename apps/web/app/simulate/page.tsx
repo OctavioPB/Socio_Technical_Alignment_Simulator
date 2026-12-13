@@ -8,12 +8,13 @@
 import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { SimulatorWorkspace } from "./SimulatorWorkspace"
+import { serverFetch } from "@/lib/api/http-server"
 
 const API_URL = process.env.API_URL ?? "http://localhost:8000"
 
 async function fetchTeams(): Promise<string[]> {
   try {
-    const res = await fetch(`${API_URL}/graph/teams`, {
+    const res = await serverFetch(`${API_URL}/graph/teams`, {
       next: { revalidate: 60 },
     })
     if (!res.ok) return []

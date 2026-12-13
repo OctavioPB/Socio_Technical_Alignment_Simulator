@@ -27,6 +27,8 @@ class EngineerNode(BaseModel):
     skills: list[str]
     seniority: Seniority
     team: str
+    hired_at: datetime | None = None  # ADR-008: hire cohort tracking
+    left_at: datetime | None = None
 
 
 class CandidateNode(BaseModel):
@@ -41,7 +43,27 @@ class GraphEdge(BaseModel):
     source_id: str
     target_id: str
     relationship: RelationshipType
-    weight: float
+    weight: float  # event count of this relationship type (ADR-008)
+    # ADR-008: raw evidence behind the weight
+    count: float | None = None
+    first_ts: datetime | None = None
+    last_ts: datetime | None = None
+    # ADR-009: Σ exp(−age/τ) over the events, at the snapshot's decay reference time.
+    # None = not computed (decay disabled); consumers then use ``weight``.
+    decayed_weight: float | None = None
+
+
+class RequiredCoordination(BaseModel):
+    """A pair of engineers whose work requires coordination (ADR-010).
+
+    From C_R = T_A·T_D·T_Aᵀ over the commit log (files) and/or BLOCKS_TICKET_OF.
+    """
+
+    source_id: str
+    target_id: str
+    strength: float
+    via_files: bool
+    via_tickets: bool
 
 
 class GraphSnapshot(BaseModel):
@@ -50,6 +72,16 @@ class GraphSnapshot(BaseModel):
     captured_at: datetime = Field(default_factory=datetime.utcnow)
     nodes: list[EngineerNode]
     edges: list[GraphEdge]
+    # ADR-008: set when the snapshot is a reconstruction of the past
+    as_of: datetime | None = None  # business time: the graph as it was at this instant
+    window_days: int | None = None  # only interactions in (as_of − window, as_of]
+    known_at: datetime | None = None  # system time: only what STAS had recorded by then
+    # ADR-009: decay time constants (days, by relationship type; None = no decay) and
+    # the instant ages are measured from.  None when edges carry no decayed_weight.
+    decay_tau_days: dict[str, float | None] | None = None
+    decay_reference_at: datetime | None = None
+    # ADR-010: coordination requirements among the members; None = not loaded.
+    required_coordination: list[RequiredCoordination] | None = None
 
     @property
     def node_count(self) -> int:
@@ -205,10 +237,113 @@ class EngineerRisk(BaseModel):
     is_critical_path: bool      # betweenness > mean + 1 std dev
 
 
+class RobustnessReport(BaseModel):
+    """Adaptive betweenness-targeted removal curve (ADR-010, simulation.robustness)."""
+
+    order: list[str]  # engineer ids in removal order
+    lcc: list[float]  # largest component / N after q removals, q = 0..N
+    closeness: list[float]  # relative mean closeness after q removals
+    auc_lcc: float  # Schneider R ∈ [0, ½)
+    auc_closeness: float
+    collapse_at: int | None  # first q with lcc ≤ ½
+
+
+class TruckFactorReport(BaseModel):
+    """Avelino et al. truck factor over the team's commits (ADR-010)."""
+
+    value: int
+    removed: list[str]  # top authors whose loss orphans > 50 % of files
+    n_files: int
+    n_authors: int
+    coverage_curve: list[float]
+    window_days: int | None  # None = all history STAS has
+
+
+class CongruenceGap(BaseModel):
+    source_id: str
+    target_id: str
+    strength: float
+    via_files: bool
+    via_tickets: bool
+
+
+class CongruenceReport(BaseModel):
+    """Socio-technical congruence (ADR-010): a diagnostic, not a guarantee."""
+
+    team_id: str
+    congruence: float | None  # None when nothing requires coordination
+    n_required: int
+    n_covered: int
+    gaps: list[CongruenceGap]  # uncovered, strongest first (top 50)
+    window_days: int
+    n_commits: int
+
+
 class TeamRisk(BaseModel):
     team_id: str
     resilience_score: float     # 0–1; higher = more resilient
-    bus_factor: int             # engineers whose removal drops connectivity > 15 %
+    # Deprecated (ADR-010): engineers whose removal drops mean closeness > 15 %.
+    # Kept for one release next to truck_factor and robustness, then removed.
+    bus_factor: int
     graph_density: float
     engineer_count: int
     engineers: list[EngineerRisk]  # sorted by removal_impact_pct desc
+    robustness: RobustnessReport | None = None
+    truck_factor: TruckFactorReport | None = None  # None without commit data
+
+
+class EmploymentUpdate(BaseModel):
+    """PUT /admin/engineers/{id}/employment — manual or HRIS-fed hire data (ADR-008).
+
+    Omitted fields are left unchanged; an explicit null clears the value.
+    """
+
+    hired_at: datetime | None = None
+    left_at: datetime | None = None
+    # SimulationResult.result_id that predicted this hire, for calibration (ADR-019)
+    predicted_result_id: str | None = None
+
+
+# ── Multiplex diagnostics (ADR-009) ───────────────────────────────────────────
+
+
+class EngineerVersatility(BaseModel):
+    engineer_id: str
+    name: str
+    layer_degree: dict[str, int]  # ties per layer (review, help, pair, dependency)
+    layer_strength: dict[str, float]  # Σ (decayed) strength per layer
+    versatility: float  # multiplex PageRank summed over layer replicas (sums to 1)
+    aggregate_pagerank: float  # PageRank of the merged graph (sums to 1)
+    versatility_rank: int  # 1 = most versatile
+    aggregate_rank: int
+    # Top quartile by versatility but not by merged PageRank: importance that a
+    # single merged graph hides.
+    hidden_importance: bool
+
+
+class MultiplexReport(BaseModel):
+    team_id: str
+    layers: list[str]  # layers with at least one tie
+    coupling: float  # inter-layer weight ω of the supra-adjacency matrix
+    decay_tau_days: dict[str, float | None] | None = None
+    engineers: list[EngineerVersatility]  # sorted by versatility, highest first
+
+
+class ReachedEngineer(BaseModel):
+    engineer_id: str
+    name: str
+    arrived_at: datetime
+    days: float  # latency from the start of the window
+
+
+class TemporalReachability(BaseModel):
+    """Earliest arrival over time-respecting paths of affinity interactions."""
+
+    team_id: str
+    source_id: str
+    since: datetime
+    until: datetime
+    reached: list[ReachedEngineer]  # excluding the source, fastest first
+    unreachable: list[str]
+    reached_fraction: float  # of the other members
+    median_days: float | None  # over reached members

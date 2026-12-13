@@ -54,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install "ruff>=0.4"
-      - run: ruff check --output-format=github apps/api simulation pipelines
+      - run: ruff check --output-format=github apps/api simulation pipelines validation
 
   # ─── Python tests (real Neo4j + Redis) ───────────────────────────────────────
   python-test:
@@ -163,11 +163,32 @@ jobs:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_placeholder
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # ─── Avro schema compatibility (ADR-011) ─────────────────────────────────────
+  # BACKWARD_TRANSITIVE + STAS rules (no field removed, renamed or retyped; new fields
+  # need a default) for every schemas/*.avsc against history/ and the base branch.
+  # Avro resolution rules in plain Python (stdlib only): no registry needed.
+  schema-compat:
+    name: Avro Schema Compatibility
+    needs: changes
+    if: needs.changes.outputs.python == 'true' || github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check schemas against history and the base branch
+        run: python -m pipelines.kafka.schema_compat --base "origin/${BASE_REF}"
+        env:
+          BASE_REF: ${{ github.base_ref || 'master' }}
+
   # ─── Single required check for branch protection ─────────────────────────────
   ci-ok:
     name: CI OK
     if: always()
-    needs: [python-lint, python-test, web-lint, web-build]
+    needs: [python-lint, python-test, schema-compat, web-lint, web-build]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any required job failed or was cancelled

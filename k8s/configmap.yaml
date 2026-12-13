@@ -8,6 +8,7 @@ data:
   # the stas-secrets Secret or HashiCorp Vault at pod startup.
   NEO4J_URI: "bolt://neo4j:7687"
   KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  SCHEMA_REGISTRY_URL: "http://schema-registry:8081"   # ADR-011
   REDIS_URL: "redis://redis:6379"
   SIMULATION_GDS_THRESHOLD: "200"
   LOG_LEVEL: "INFO"

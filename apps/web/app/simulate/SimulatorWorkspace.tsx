@@ -5,13 +5,16 @@ import { useGraphStore } from "@/lib/store/graph"
 import type { CandidateForceNode } from "@/lib/store/graph"
 import { useSimulationStore } from "@/lib/store/simulation"
 import { useSimulationStream } from "@/lib/hooks/useSimulationStream"
+import type { CandidatePayload } from "@/lib/hooks/useSimulationStream"
+import { compareCandidates } from "@/lib/api/simulation"
 import { useEscapeKey } from "@/lib/hooks/useEscapeKey"
 import { TeamGraph } from "@/components/graph/TeamGraph"
 import { CandidateSlot } from "@/components/simulator/CandidateSlot"
 import { SimulationResultsPanel } from "@/components/simulator/SimulationResultsPanel"
 import { ComparisonPanel } from "@/components/simulator/ComparisonPanel"
-import type { CentralityScore } from "@/lib/api/types"
+import type { CentralityScore, ComparisonResult } from "@/lib/api/types"
 import type { Slot } from "@/lib/store/simulation"
+import { authFetch } from "@/lib/api/http"
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -93,6 +96,13 @@ export function SimulatorWorkspace({ teams }: Props) {
   const { run: runA } = useSimulationStream("A")
   const { run: runB } = useSimulationStream("B")
 
+  // Last payload sent per slot, reused for the paired comparison (ADR-007)
+  const payloadsRef = useRef<Record<Slot, CandidatePayload | null>>({ A: null, B: null })
+  const [pairwise, setPairwise] = useState<{ key: string; result: ComparisonResult } | null>(
+    null,
+  )
+  const [pairwisePending, setPairwisePending] = useState(false)
+
   // Load graph + centrality when team changes
   useEffect(() => {
     if (!selectedTeam) return
@@ -100,11 +110,11 @@ export function SimulatorWorkspace({ teams }: Props) {
     setGraphError(null)
 
     Promise.all([
-      fetch(`${BASE}/graph/teams/${selectedTeam}`).then((r) => {
+      authFetch(`${BASE}/graph/teams/${selectedTeam}`).then((r) => {
         if (!r.ok) throw new Error(`Graph fetch failed: ${r.statusText}`)
         return r.json()
       }),
-      fetch(`${BASE}/graph/metrics/${selectedTeam}`).then((r) => {
+      authFetch(`${BASE}/graph/metrics/${selectedTeam}`).then((r) => {
         if (!r.ok) return []
         return r.json() as Promise<CentralityScore[]>
       }),
@@ -178,15 +188,17 @@ export function SimulatorWorkspace({ teams }: Props) {
       stageCandidate(slot, candidateId, name)
 
       const runner = slot === "A" ? runA : runB
+      const payload: CandidatePayload = {
+        id: candidateId,
+        name,
+        skills,
+        github_url: "",
+        collaboration_vector: [],
+        team_id: selectedTeam,
+      }
+      payloadsRef.current[slot] = payload
       void runner({
-        candidate: {
-          id: candidateId,
-          name,
-          skills,
-          github_url: "",
-          collaboration_vector: [],
-          team_id: selectedTeam,
-        },
+        candidate: payload,
         teamId: selectedTeam,
         nIterations: 1000,
         seed: 42,
@@ -221,6 +233,28 @@ export function SimulatorWorkspace({ teams }: Props) {
   const comparison = isComparisonMode()
   const showA = slotA.status === "complete" && !!slotA.result
   const showB = slotB.status === "complete" && !!slotB.result
+
+  // Once both slots have results, run the paired comparison: both candidates
+  // join the same simulated team in every iteration, which gives P(A better).
+  const pairKey =
+    showA && showB ? `${slotA.result!.result_id}|${slotB.result!.result_id}` : null
+  useEffect(() => {
+    const a = payloadsRef.current.A
+    const b = payloadsRef.current.B
+    if (!pairKey || !selectedTeam || !a || !b || a.id === b.id) return
+    const controller = new AbortController()
+    setPairwisePending(true)
+    compareCandidates(selectedTeam, [a, b], 1000, 42, controller.signal)
+      .then((result) => setPairwise({ key: pairKey, result }))
+      .catch(() => {
+        // Non-fatal: the panel falls back to comparing independent means.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPairwisePending(false)
+      })
+    return () => controller.abort()
+  }, [pairKey, selectedTeam])
+  const pairwiseResult = pairwise && pairwise.key === pairKey ? pairwise.result : null
   const showResults = showA || showB
 
   return (
@@ -386,6 +420,8 @@ export function SimulatorWorkspace({ teams }: Props) {
                 slotB={slotB.result!}
                 nameA={slotA.candidateName || undefined}
                 nameB={slotB.candidateName || undefined}
+                comparison={pairwiseResult}
+                comparisonPending={pairwisePending}
               />
               <SimulationResultsPanel
                 result={slotA.result!}

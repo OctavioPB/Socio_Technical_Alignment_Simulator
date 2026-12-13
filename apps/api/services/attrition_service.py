@@ -5,6 +5,10 @@ probabilistic prediction.  Poisson weight variance matters for integration
 forecasting (candidate simulation); it is not relevant when asking "what
 happens to the graph topology if this edge set permanently disappears."
 
+The graph is the ADR-009 affinity graph built by ``simulation.multiplex.affinity_graph``
+(the engine's builder): dependency edges (BLOCKS_TICKET_OF) are not ties, and
+strengths are time-decayed when the snapshot carries them.
+
 Edge weights are collaboration strength; path metrics use the same strength→length
 conversion as the simulation engine (ADR-006, simulation.metrics.with_distances), so a
 strong tie is a short path.  The length scale (w_ref) is fixed on the full team graph,
@@ -25,13 +29,19 @@ from apps.api.models.graph_models import (
     EngineerImpact,
     EngineerRisk,
     GraphSnapshot,
+    RobustnessReport,
     TeamRisk,
 )
-from apps.api.services.graph_service import GraphService
+from apps.api.services.graph_service import GraphService, multiplex_config
+from apps.api.services.socio_technical_service import team_truck_factor
 from simulation.metrics import DISTANCE_ATTR, with_distances
+from simulation.multiplex import affinity_graph
+from simulation.robustness import robustness_curve
 
 logger = logging.getLogger(__name__)
 
+# Deprecated (ADR-010): kept for one release alongside ``robustness`` and
+# ``truck_factor``, which replace this arbitrary threshold.
 _BUS_FACTOR_THRESHOLD = 15.0   # % drop that qualifies an engineer as a single-point-of-failure
 
 
@@ -39,16 +49,8 @@ _BUS_FACTOR_THRESHOLD = 15.0   # % drop that qualifies an engineer as a single-p
 
 
 def _to_nx(snapshot: GraphSnapshot) -> nx.Graph:
-    """Team graph with summed weights plus ``dist`` lengths (strong tie = short)."""
-    G: nx.Graph = nx.Graph()
-    for node in snapshot.nodes:
-        G.add_node(node.id, name=node.name, skills=node.skills, seniority=node.seniority)
-    for edge in snapshot.edges:
-        if G.has_edge(edge.source_id, edge.target_id):
-            G[edge.source_id][edge.target_id]["weight"] += float(edge.weight)
-        else:
-            G.add_edge(edge.source_id, edge.target_id, weight=float(edge.weight))
-    return with_distances(G)
+    """The ADR-009 affinity graph (shared with the engine) plus ``dist`` lengths."""
+    return with_distances(affinity_graph(snapshot, multiplex_config()))
 
 
 # ── Attrition impact ──────────────────────────────────────────────────────────
@@ -125,8 +127,9 @@ async def run_attrition_analysis(
     driver: AsyncDriver,
     team_id: str,
     engineer_id: str,
+    org_id: str,
 ) -> AttritionResult:
-    graph_service = GraphService(driver)
+    graph_service = GraphService(driver, org_id)
     snapshot = await graph_service.get_team_graph(team_id)
     if not snapshot.nodes:
         raise ValueError(f"Team '{team_id}' not found or has no engineers")
@@ -183,6 +186,7 @@ def _compute_team_risk(snapshot: GraphSnapshot) -> TeamRisk:
     max_impact = engineer_risks[0].removal_impact_pct if engineer_risks else 0.0
     resilience = round(max(0.0, 1.0 - max_impact / 100.0), 4)
 
+    curve = robustness_curve(G, distance=DISTANCE_ATTR)
     return TeamRisk(
         team_id=snapshot.team_id,
         resilience_score=resilience,
@@ -190,12 +194,14 @@ def _compute_team_risk(snapshot: GraphSnapshot) -> TeamRisk:
         graph_density=round(nx.density(G), 6),
         engineer_count=len(snapshot.nodes),
         engineers=engineer_risks,
+        robustness=RobustnessReport(**curve.__dict__),
     )
 
 
-async def run_team_risk_analysis(driver: AsyncDriver, team_id: str) -> TeamRisk:
-    graph_service = GraphService(driver)
+async def run_team_risk_analysis(driver: AsyncDriver, team_id: str, org_id: str) -> TeamRisk:
+    graph_service = GraphService(driver, org_id)
     snapshot = await graph_service.get_team_graph(team_id)
     if not snapshot.nodes:
         raise ValueError(f"Team '{team_id}' not found or has no engineers")
-    return await asyncio.to_thread(_compute_team_risk, snapshot)
+    risk = await asyncio.to_thread(_compute_team_risk, snapshot)
+    return risk.model_copy(update={"truck_factor": await team_truck_factor(graph_service, team_id)})

@@ -2,7 +2,7 @@
   "type": "record",
   "name": "PrReviewEvent",
   "namespace": "com.stas.telemetry",
-  "doc": "A pull request review interaction between two engineers, derived from GitHub webhooks.",
+  "doc": "A pull request review interaction between two engineers, derived from GitHub webhooks. v2: adds files_changed (ADR-008).",
   "fields": [
     {
       "name": "event_id",
@@ -36,6 +36,15 @@
         "logicalType": "timestamp-millis"
       },
       "doc": "Event timestamp in epoch milliseconds (UTC)."
+    },
+    {
+      "name": "files_changed",
+      "type": {
+        "type": "array",
+        "items": "string"
+      },
+      "default": [],
+      "doc": "Paths touched by the reviewed PR (no content). Added in v2 (ADR-008); empty when unknown."
     }
   ]
 }

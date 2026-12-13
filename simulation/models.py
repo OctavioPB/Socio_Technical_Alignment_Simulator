@@ -7,7 +7,7 @@ No raw numpy arrays or NetworkX objects leave simulation/.
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,19 @@ class MetricDistribution(BaseModel):
     # Number of Monte Carlo samples behind this summary (may be < n_iterations for
     # metrics computed on a subsample, e.g. betweenness).  None on legacy results.
     n_samples: int | None = None
+    # Monte Carlo standard error of the mean (std / √n) and bootstrap standard errors
+    # of the p5 / p95 estimates (ADR-007).  None on legacy results.
+    mcse: float | None = None
+    percentile_mcse: dict[str, float] | None = None
+
+
+class RatePrior(BaseModel):
+    """Empirical-Bayes Gamma prior for team edge rates (ADR-007)."""
+
+    shape: float
+    rate: float
+    dispersion_index: float  # var / mean of observed counts (> 1 = overdispersed)
+    n_edges: int
 
 
 class SkillGapMatch(BaseModel):
@@ -41,17 +54,41 @@ class SimulationResult(BaseModel):
     result_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     candidate_id: str
     snapshot_id: str
-    n_iterations: int
+    n_iterations: int  # iterations actually run (≤ requested with adaptive stopping)
     seed: int
-    # Provenance (ADR-006): results from different engine versions are not comparable.
+    n_iterations_requested: int | None = None
+    # Provenance (ADR-006/007): results from different engine versions are not comparable.
     engine_version: str = "1.0.0"
     distance_alpha: float | None = None
+    rate_model: str | None = None  # "gamma_poisson" | "poisson" (team edges)
+    rate_prior: RatePrior | None = None
+    # ADR-009: affinity-layer coefficients and decay τ (days, per layer) of the graph
+    # model.  decay_tau_days is None when the snapshot's edges were not decayed.
+    layer_coefficients: dict[str, float] | None = None
+    decay_tau_days: dict[str, float | None] | None = None
 
     # ── Metric distributions (one per simulated quantity) ────────────────────
     closeness_centrality: MetricDistribution
     betweenness_delta: MetricDistribution
     silo_risk_score: MetricDistribution
     time_to_value_weeks: MetricDistribution
+
+    # ── ADR-010 (engine ≥ 2.3.0; None on older results) ───────────────────────
+    # Brokerage: Burt's constraint (lower = broker) and effective size of the
+    # candidate; Δmodularity of the frozen team partition (negative = bridges).
+    constraint: MetricDistribution | None = None
+    effective_size: MetricDistribution | None = None
+    modularity_delta: MetricDistribution | None = None
+    # Diffusion: current-flow closeness of the candidate (not bounded by 1: parallel
+    # paths add up) and the current-flow betweenness change of the team.
+    current_flow_closeness: MetricDistribution | None = None
+    current_flow_betweenness_delta: MetricDistribution | None = None
+    # Socio-technical congruence (diagnostic): the team's share of required
+    # coordination pairs that are tied, and the share of the uncovered ones the
+    # candidate would broker (tied to both).  None without commit/ticket data.
+    team_congruence: float | None = None
+    n_coordination_gaps: int | None = None
+    congruence_coverage: MetricDistribution | None = None
 
     # ── Deterministic skill analysis ─────────────────────────────────────────
     knowledge_gap_coverage: list[SkillGapMatch]
@@ -64,10 +101,54 @@ class SimulationResult(BaseModel):
     edge_presence: dict[str, float] = Field(default_factory=dict)
 
 
+class PairedDifference(BaseModel):
+    """Per-iteration difference A − B of one metric under common random numbers."""
+
+    metric: str
+    better: Literal["higher", "lower"]
+    difference: MetricDistribution
+    prob_a_better: float  # share of iterations where A beats B on this metric
+    prob_tie: float
+
+
+class PairwiseComparison(BaseModel):
+    candidate_a: str
+    candidate_b: str
+    metrics: list[PairedDifference]
+
+
+class ComparisonResult(BaseModel):
+    """Output of a paired multi-candidate simulation (POST /simulation/compare)."""
+
+    comparison_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    snapshot_id: str
+    n_iterations: int
+    n_iterations_requested: int
+    seed: int
+    engine_version: str
+    distance_alpha: float
+    rate_model: str
+    results: list[SimulationResult]  # marginal result per candidate, input order
+    pairwise: list[PairwiseComparison]
+    # metric → candidate_id → share of iterations in which that candidate is best
+    prob_best: dict[str, dict[str, float]]
+
+
 class SimulationRequest(BaseModel):
     """Payload for POST /simulation/run and /simulation/run-stream."""
 
     candidate: CandidateInsert
+    team_id: str
+    n_iterations: Annotated[int, Field(ge=1, le=10_000)] = 1_000
+    seed: int = 42
+    # Optional adaptive stopping on the Monte Carlo error of mean closeness (ADR-007)
+    mcse_tolerance: Annotated[float, Field(gt=0, le=0.1)] | None = None
+
+
+class ComparisonRequest(BaseModel):
+    """Payload for POST /simulation/compare."""
+
+    candidates: Annotated[list[CandidateInsert], Field(min_length=2, max_length=5)]
     team_id: str
     n_iterations: Annotated[int, Field(ge=1, le=10_000)] = 1_000
     seed: int = 42

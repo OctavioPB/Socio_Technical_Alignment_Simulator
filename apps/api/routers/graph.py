@@ -1,11 +1,19 @@
 """FastAPI /graph router.
 
 All graph read/write operations go through GraphService — no raw Cypher here.
+
+Auth (ADR-005): mounted with ``require_auth`` in main.py; reads need ``viewer``
+(every authenticated user), candidate-node writes need ``recruiter``.  The
+service is bound to the caller's tenant, so other tenants' teams return 404.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from neo4j import AsyncDriver
 
+from apps.api.core.auth import Claims, require_role
 from apps.api.models.graph_models import (
     CandidateInsert,
     CentralityScore,
@@ -21,8 +29,8 @@ def _get_driver(request: Request) -> AsyncDriver:
     return request.app.state.neo4j_driver  # type: ignore[no-any-return]
 
 
-def _get_service(driver: AsyncDriver = Depends(_get_driver)) -> GraphService:
-    return GraphService(driver)
+def _get_service(claims: Claims, driver: AsyncDriver = Depends(_get_driver)) -> GraphService:
+    return GraphService(driver, claims.tenant_id)
 
 
 # ─── Team graph ───────────────────────────────────────────────────────────────
@@ -48,9 +56,28 @@ async def list_teams(
 async def get_team_graph(
     team_id: str,
     service: GraphService = Depends(_get_service),
+    as_of: Annotated[
+        datetime | None, Query(description="Reconstruct the graph as it was at this instant")
+    ] = None,
+    window_days: Annotated[
+        int | None, Query(ge=1, le=3650, description="Only interactions in the last N days")
+    ] = None,
+    known_at: Annotated[
+        datetime | None, Query(description="Only what STAS had recorded by this instant")
+    ] = None,
 ) -> GraphSnapshot:
-    """Return the full adjacency snapshot for a team: nodes, edges, weights."""
-    snapshot = await service.get_team_graph(team_id)
+    """Return the adjacency snapshot for a team: nodes, edges, weights.
+
+    Without parameters: the current aggregate graph.  With ``as_of``,
+    ``window_days`` or ``known_at``: a reconstruction from the interaction log
+    (ADR-008), e.g. the team "as it was" before a past hire.
+    """
+    if as_of is None and window_days is None and known_at is None:
+        snapshot = await service.get_team_graph(team_id)
+    else:
+        snapshot = await service.get_snapshot(
+            team_id, as_of=as_of, window_days=window_days, known_at=known_at
+        )
     if not snapshot.nodes:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -116,6 +143,7 @@ async def get_paths(
     response_model=dict[str, str],
     status_code=status.HTTP_201_CREATED,
     summary="Insert temporary candidate node for simulation",
+    dependencies=[Depends(require_role("recruiter"))],
 )
 async def insert_candidate(
     candidate: CandidateInsert,
@@ -134,6 +162,7 @@ async def insert_candidate(
     "/candidates/{candidate_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove temporary candidate node",
+    dependencies=[Depends(require_role("recruiter"))],
 )
 async def delete_candidate(
     candidate_id: str,

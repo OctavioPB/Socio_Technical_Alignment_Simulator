@@ -1,6 +1,6 @@
 """Standalone telemetry consumer runner.
 
-Starts three consumers concurrently (one per Kafka topic) and exports
+Starts four consumers concurrently (one per Kafka topic) and exports
 Prometheus metrics on port 9090.
 
 Usage:
@@ -20,7 +20,9 @@ from prometheus_client import start_http_server
 
 from pipelines.kafka.consumers.jira_block import JiraBlockConsumer
 from pipelines.kafka.consumers.pr_review import PrReviewConsumer
+from pipelines.kafka.consumers.push import PushConsumer
 from pipelines.kafka.consumers.slack_thread import SlackThreadConsumer
+from pipelines.kafka.registry import serde_from_env
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,10 +45,14 @@ async def main() -> None:
     start_http_server(METRICS_PORT)
     logger.info("Prometheus metrics available on port %d.", METRICS_PORT)
 
+    # ADR-011: decode by registry schema id when SCHEMA_REGISTRY_URL is set
+    serde = serde_from_env()
+    logger.info("Schema registry: %s", "enabled" if serde else "disabled (embedded schemas)")
     consumers = [
-        PrReviewConsumer(KAFKA_BOOTSTRAP, driver),
-        SlackThreadConsumer(KAFKA_BOOTSTRAP, driver),
-        JiraBlockConsumer(KAFKA_BOOTSTRAP, driver),
+        PrReviewConsumer(KAFKA_BOOTSTRAP, driver, serde),
+        SlackThreadConsumer(KAFKA_BOOTSTRAP, driver, serde),
+        JiraBlockConsumer(KAFKA_BOOTSTRAP, driver, serde),
+        PushConsumer(KAFKA_BOOTSTRAP, driver, serde),
     ]
 
     loop = asyncio.get_running_loop()
@@ -72,6 +78,8 @@ async def main() -> None:
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
     await driver.close()
+    if serde:
+        await serde.client.aclose()
     logger.info("Shutdown complete.")
 
 

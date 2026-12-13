@@ -49,7 +49,7 @@ class KafkaOffsetRangeOperator(_BASE):  # type: ignore[misc]
             "KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"
         )
 
-    def _log(self, msg: str, *args: object) -> None:
+    def _info(self, msg: str, *args: object) -> None:
         try:
             self.log.info(msg, *args)  # type: ignore[attr-defined]
         except AttributeError:
@@ -59,7 +59,7 @@ class KafkaOffsetRangeOperator(_BASE):  # type: ignore[misc]
 
     def execute(self, context: Any) -> dict:  # noqa: ARG002
         result = asyncio.run(self._fetch_offset_range())
-        self._log("Offset range for %s: %s", self.topic, result)
+        self._info("Offset range for %s: %s", self.topic, result)
         return result
 
     # ── Core logic (testable without Airflow) ─────────────────────────────────
@@ -82,7 +82,7 @@ class KafkaOffsetRangeOperator(_BASE):  # type: ignore[misc]
 
         partitions = consumer.partitions_for_topic(self.topic) or set()
         if not partitions:
-            self._log("No partitions found for topic %s — returning empty range", self.topic)
+            self._info("No partitions found for topic %s — returning empty range", self.topic)
             return {}
 
         tps = [TopicPartition(self.topic, p) for p in sorted(partitions)]

@@ -5,7 +5,11 @@ interaction weights. Fully deterministic — seeded RNG.
 
 Usage:
     python -m simulation.scripts.seed_graph
+    STAS_SEED_ORG=org_123 python -m simulation.scripts.seed_graph
     make graph-seed
+
+Nodes are written into tenant ``STAS_SEED_ORG`` (default ``dev-org``, the tenant
+of the API's dev auth bypass).  The API only shows a tenant its own nodes (ADR-005).
 """
 
 from __future__ import annotations
@@ -166,7 +170,7 @@ def generate_edges(engineers: list[dict]) -> list[dict]:
 _ALLOWED_REL_TYPES = frozenset(REL_PROBS)
 
 
-async def _write_engineers(session, engineers: list[dict]) -> None:
+async def _write_engineers(session, engineers: list[dict], org_id: str) -> None:
     for eng in engineers:
         await session.run(
             """
@@ -174,9 +178,10 @@ async def _write_engineers(session, engineers: list[dict]) -> None:
             SET e.name = $name,
                 e.skills = $skills,
                 e.seniority = $seniority,
-                e.team = $team
+                e.team = $team,
+                e.org_id = $org_id
             """,
-            eng,
+            {**eng, "org_id": org_id},
         )
 
 
@@ -189,7 +194,13 @@ async def _write_edges(session, edges: list[dict]) -> None:
             f"MATCH (s:Engineer {{id: $source_id}})"
             f" MATCH (t:Engineer {{id: $target_id}})"
             f" MERGE (s)-[r:{rel_type}]->(t)"
-            f" SET r.weight = $weight",
+            # Synthetic edges are baseline (not backed by the interaction log, ADR-008)
+            " SET r.count = $weight + coalesce(r.count, 0) - coalesce(r.baseline_count, 0)"
+            " SET r.baseline_count = $weight,"
+            "     r.baseline_valid_from = coalesce(r.baseline_valid_from, datetime()),"
+            "     r.valid_from = coalesce(r.valid_from, datetime()),"
+            "     r.recorded_at = datetime(), r.origin = coalesce(r.origin, 'seed')"
+            " SET r.weight = r.count",
             {
                 "source_id": edge["source_id"],
                 "target_id": edge["target_id"],
@@ -199,6 +210,7 @@ async def _write_edges(session, edges: list[dict]) -> None:
 
 
 async def seed(clear: bool = True) -> None:
+    org_id = os.environ.get("STAS_SEED_ORG", "dev-org")
     uri = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
     user = os.environ.get("NEO4J_USER", "neo4j")
     password = os.environ.get("NEO4J_PASSWORD", "changeme_dev")
@@ -209,8 +221,10 @@ async def seed(clear: bool = True) -> None:
 
         async with driver.session() as session:
             if clear:
-                print("Clearing existing graph data…")
-                await session.run("MATCH (n) DETACH DELETE n")
+                print(f"Clearing existing graph data of tenant {org_id}…")
+                await session.run(
+                    "MATCH (n) WHERE n.org_id = $org_id DETACH DELETE n", {"org_id": org_id}
+                )
 
             total_engineers = 0
             total_edges = 0
@@ -219,7 +233,7 @@ async def seed(clear: bool = True) -> None:
                 engineers = generate_engineers(team)
                 edges = generate_edges(engineers)
 
-                await _write_engineers(session, engineers)
+                await _write_engineers(session, engineers, org_id)
                 await _write_edges(session, edges)
 
                 print(

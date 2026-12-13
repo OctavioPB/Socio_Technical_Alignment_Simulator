@@ -36,10 +36,11 @@ GRAPH_READ_LIMIT = "600/hour"
 
 
 def _get_tenant_key(request) -> str:  # type: ignore[no-untyped-def]
-    """Use org_id from JWT claims if available, else fall back to IP."""
+    """Key on the tenant set by ``require_auth`` (ADR-005), else on the client IP."""
     claims = getattr(request.state, "jwt_claims", None)
-    if claims and getattr(claims, "org_id", None):
-        return f"tenant:{claims.org_id}"
+    tenant = getattr(claims, "tenant_id", None)
+    if tenant:
+        return f"tenant:{tenant}"
     return get_remote_address(request)
 
 

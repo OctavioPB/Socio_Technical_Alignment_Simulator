@@ -1,0 +1,45 @@
+{
+  "type": "record",
+  "name": "PushEvent",
+  "namespace": "com.stas.telemetry",
+  "doc": "One commit pushed to a repository, with the paths it touched (ADR-008). Feeds truck factor and socio-technical congruence (ADR-010).",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": "string",
+      "doc": "Deterministic: github:commit:{repo}:{sha}. Idempotency key."
+    },
+    {
+      "name": "author_id",
+      "type": "string",
+      "doc": "Engineer.id of the commit author."
+    },
+    {
+      "name": "repo",
+      "type": "string",
+      "doc": "Repository full name, e.g. 'org/service-name'."
+    },
+    {
+      "name": "commit_sha",
+      "type": "string",
+      "doc": "Commit SHA."
+    },
+    {
+      "name": "files_changed",
+      "type": {
+        "type": "array",
+        "items": "string"
+      },
+      "default": [],
+      "doc": "Paths added, modified or removed. Paths only, never content."
+    },
+    {
+      "name": "timestamp",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      },
+      "doc": "Commit timestamp in epoch milliseconds (UTC)."
+    }
+  ]
+}

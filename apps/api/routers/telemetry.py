@@ -16,18 +16,21 @@ import logging
 import os
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from aiokafka import AIOKafkaProducer
 from fastapi import APIRouter, Header, HTTPException, Request, status
 
 from pipelines.kafka import topics
 from pipelines.kafka.serialization import (
     JIRA_BLOCK_SCHEMA,
     PR_REVIEW_SCHEMA,
+    PUSH_SCHEMA,
     SLACK_THREAD_SCHEMA,
     serialize,
 )
+
+if TYPE_CHECKING:
+    from aiokafka import AIOKafkaProducer
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/telemetry", tags=["telemetry"])
@@ -39,6 +42,21 @@ JIRA_WEBHOOK_SECRET = os.environ.get("JIRA_WEBHOOK_SECRET", "")
 
 def _get_producer(request: Request) -> AIOKafkaProducer | None:
     return getattr(request.app.state, "kafka_producer", None)
+
+
+async def _encode(request: Request, topic: str, record: dict, schema: dict) -> bytes:
+    """Avro bytes for ``topic``: registry-framed when a registry is configured (ADR-011).
+
+    If the registry is unreachable the event is still published with the embedded
+    schema (consumers decode both), so a registry outage loses no telemetry.
+    """
+    serde = getattr(request.app.state, "avro_serde", None)
+    if serde is not None:
+        try:
+            return await serde.encode(topic, record, schema)
+        except Exception:
+            logger.warning("Schema registry unavailable — publishing %s unframed", topic)
+    return serialize(record, schema)
 
 
 def _now_ms() -> int:
@@ -72,15 +90,20 @@ async def receive_github_webhook(
     x_github_event: Annotated[str | None, Header()] = None,
     x_hub_signature_256: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
-    """Receive GitHub pull_request_review webhook events.
+    """Receive GitHub ``pull_request_review`` and ``push`` webhook events.
 
-    Filters to 'submitted' action only. Maps reviewer and author to Engineer IDs.
+    Reviews: 'submitted' action only, one PrReviewEvent.  Pushes: one PushEvent per
+    commit with the paths it touched (ADR-008).  Event ids are derived from GitHub
+    ids, so a webhook redelivery is deduplicated by the interaction log.
+    Maps reviewer and author to Engineer IDs.
     The engineer mapping assumes GitHub logins match Engineer.id in Neo4j (dev assumption).
     In production, resolve GitHub logins to Engineer UUIDs via the anonymization service.
     """
     body = await request.body()
     _verify_github_signature(body, x_hub_signature_256)
 
+    if x_github_event == "push":
+        return await _handle_push(request, await request.json())
     if x_github_event != "pull_request_review":
         return {"status": "ignored", "reason": f"event={x_github_event}"}
 
@@ -100,23 +123,71 @@ async def receive_github_webhook(
             detail="Missing reviewer or author.",
         )
 
+    review_id = payload.get("review", {}).get("id")
     event = {
-        "event_id": str(uuid.uuid4()),
+        "event_id": f"github:review:{review_id}" if review_id else str(uuid.uuid4()),
         "reviewer_id": reviewer_id,
         "author_id": author_id,
         "repo": repo,
         "pr_number": pr_number,
         "timestamp": _now_ms(),
+        # The review webhook does not list files; enrichment via the API is ADR-010.
+        "files_changed": [],
     }
 
     producer = _get_producer(request)
     if producer:
-        await producer.send_and_wait(topics.PR_REVIEWED, serialize(event, PR_REVIEW_SCHEMA))
+        await producer.send_and_wait(
+            topics.PR_REVIEWED, await _encode(request, topics.PR_REVIEWED, event, PR_REVIEW_SCHEMA)
+        )
         logger.info("GitHub PR review event produced: %s → %s", reviewer_id, author_id)
     else:
         logger.warning("Kafka producer unavailable — event not published.")
 
     return {"status": "accepted", "event_id": event["event_id"]}
+
+
+def push_events(payload: dict) -> list[dict]:
+    """One PushEvent per commit of a GitHub ``push`` payload (paths only, no content)."""
+    repo = payload.get("repository", {}).get("full_name", "unknown/unknown")
+    events = []
+    for commit in payload.get("commits", []):
+        author_id = (commit.get("author") or {}).get("username")
+        sha = commit.get("id")
+        if not author_id or not sha:
+            continue  # commits by unlinked authors cannot be attributed
+        files = sorted(
+            {*commit.get("added", []), *commit.get("modified", []), *commit.get("removed", [])}
+        )
+        try:
+            ts_ms = int(datetime.fromisoformat(commit["timestamp"]).timestamp() * 1000)
+        except (KeyError, TypeError, ValueError):
+            ts_ms = _now_ms()
+        events.append(
+            {
+                "event_id": f"github:commit:{repo}:{sha}",
+                "author_id": author_id,
+                "repo": repo,
+                "commit_sha": sha,
+                "files_changed": files,
+                "timestamp": ts_ms,
+            }
+        )
+    return events
+
+
+async def _handle_push(request: Request, payload: dict) -> dict[str, str]:
+    events = push_events(payload)
+    producer = _get_producer(request)
+    if producer:
+        for event in events:
+            await producer.send_and_wait(
+                topics.GITHUB_PUSH, await _encode(request, topics.GITHUB_PUSH, event, PUSH_SCHEMA)
+            )
+        logger.info("GitHub push: %d commit event(s) produced", len(events))
+    else:
+        logger.warning("Kafka producer unavailable — push events not published.")
+    return {"status": "accepted", "commits": str(len(events))}
 
 
 # ─── Slack ────────────────────────────────────────────────────────────────────
@@ -203,7 +274,8 @@ async def receive_slack_event(
     producer = _get_producer(request)
     if producer:
         await producer.send_and_wait(
-            topics.SLACK_THREAD_RESOLVED, serialize(record, SLACK_THREAD_SCHEMA)
+            topics.SLACK_THREAD_RESOLVED,
+            await _encode(request, topics.SLACK_THREAD_RESOLVED, record, SLACK_THREAD_SCHEMA),
         )
         logger.info("Slack resolved thread produced: helper=%s asker=%s", helper_id, asker_id)
     else:
@@ -267,7 +339,8 @@ async def receive_jira_webhook(
     producer = _get_producer(request)
     if producer:
         await producer.send_and_wait(
-            topics.JIRA_TICKET_BLOCKED, serialize(record, JIRA_BLOCK_SCHEMA)
+            topics.JIRA_TICKET_BLOCKED,
+            await _encode(request, topics.JIRA_TICKET_BLOCKED, record, JIRA_BLOCK_SCHEMA),
         )
         logger.info("Jira block event produced: blocker=%s blocked=%s", blocker_id, blocked_id)
     else:

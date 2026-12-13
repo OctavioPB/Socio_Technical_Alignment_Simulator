@@ -1,0 +1,115 @@
+{{- if .Values.schemaRegistry.enabled }}
+# ADR-011: Confluent-compatible schema registry (Karapace, Apache-2.0).
+# Schemas are stored in Kafka (topic {{ .Values.schemaRegistry.topicName }}), so the
+# Deployment is stateless; one replica is master-eligible.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: schema-registry
+    {{- include "stas.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: schema-registry
+  template:
+    metadata:
+      labels:
+        app: schema-registry
+    spec:
+      containers:
+        - name: karapace
+          image: {{ .Values.schemaRegistry.image | quote }}
+          command: ["python3", "-m", "karapace"]
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            - name: KARAPACE_HOST
+              value: "0.0.0.0"
+            - name: KARAPACE_PORT
+              value: "8081"
+            - name: KARAPACE_ADVERTISED_HOSTNAME
+              value: "schema-registry.{{ .Values.global.namespace }}.svc.cluster.local"
+            - name: KARAPACE_BOOTSTRAP_URI
+              value: {{ .Values.config.kafkaBootstrapServers | quote }}
+            - name: KARAPACE_TOPIC_NAME
+              value: {{ .Values.schemaRegistry.topicName | quote }}
+            - name: KARAPACE_REPLICATION_FACTOR
+              value: {{ .Values.schemaRegistry.replicationFactor | quote }}
+            - name: KARAPACE_COMPATIBILITY
+              value: "BACKWARD_TRANSITIVE"
+            - name: KARAPACE_LOG_LEVEL
+              value: "INFO"
+          readinessProbe:
+            httpGet:
+              path: /subjects
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /subjects
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.schemaRegistry.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: schema-registry
+spec:
+  selector:
+    app: schema-registry
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+  type: ClusterIP
+---
+# Sets BACKWARD_TRANSITIVE per subject and registers every historical schema
+# version, oldest first. Idempotent; runs after every install/upgrade.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: schema-registry-bootstrap
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: schema-registry-bootstrap
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: schema-registry-bootstrap
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: bootstrap
+          image: {{ .Values.global.imageRegistry }}/{{ .Values.api.image.name }}:{{ .Values.global.imageTag }}
+          command: ["python", "-m", "pipelines.kafka.registry", "bootstrap"]
+          env:
+            - name: SCHEMA_REGISTRY_URL
+              value: "http://schema-registry:8081"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

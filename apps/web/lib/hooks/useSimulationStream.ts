@@ -4,6 +4,7 @@ import { useCallback } from "react"
 import { useSimulationStore } from "@/lib/store/simulation"
 import type { Slot } from "@/lib/store/simulation"
 import type { SimulationResult } from "@/lib/api/types"
+import { authFetch } from "@/lib/api/http"
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -44,7 +45,7 @@ export function useSimulationStream(slot: Slot) {
       startSlot(slot, controller)
 
       try {
-        const res = await fetch(`${BASE}/simulation/run-stream`, {
+        const res = await authFetch(`${BASE}/simulation/run-stream`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

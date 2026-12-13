@@ -8,12 +8,12 @@ Contract for subclasses:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from neo4j import AsyncDriver
 
 from pipelines.kafka.metrics import (
@@ -23,6 +23,11 @@ from pipelines.kafka.metrics import (
     EVENTS_SKIPPED,
 )
 from pipelines.kafka.serialization import deserialize
+
+if TYPE_CHECKING:
+    from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+
+    from pipelines.kafka.registry import RegistrySerde
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +40,15 @@ class BaseTelemetryConsumer(ABC):
         bootstrap_servers: str,
         driver: AsyncDriver,
         avro_schema: dict,
+        serde: RegistrySerde | None = None,
     ) -> None:
         self.topic = topic
         self.group_id = group_id
         self.bootstrap_servers = bootstrap_servers
         self.driver = driver
         self.avro_schema = avro_schema
+        # ADR-011: registry-aware decoding (schema id in the message); None = embedded
+        self.serde = serde
         self.dlq_topic = f"stas.dlq.{group_id}"
 
         self._consumer: AIOKafkaConsumer | None = None
@@ -50,6 +58,9 @@ class BaseTelemetryConsumer(ABC):
     # ─── Lifecycle ────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
+        # Imported here so the processing logic (and its tests) does not need Kafka
+        from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+
         self._consumer = AIOKafkaConsumer(
             self.topic,
             bootstrap_servers=self.bootstrap_servers,
@@ -89,7 +100,7 @@ class BaseTelemetryConsumer(ABC):
 
     async def _handle_message(self, message: Any) -> None:
         try:
-            record = deserialize(message.value, self.avro_schema)
+            record = await self.decode(message.value)
             written = await self.process(record)
             await self._consumer.commit()  # type: ignore[union-attr]
             if written:
@@ -106,6 +117,12 @@ class BaseTelemetryConsumer(ABC):
             await self._consumer.commit()  # type: ignore[union-attr]
             EVENTS_FAILED.labels(topic=self.topic).inc()
 
+    async def decode(self, value: bytes) -> dict:
+        """Avro bytes → record: by registry schema id when framed, else embedded schemas."""
+        if self.serde is not None:
+            return await self.serde.decode(value, self.avro_schema)
+        return deserialize(value, self.avro_schema)
+
     async def _route_to_dlq(self, message: Any) -> None:
         payload = json.dumps(
             {
@@ -113,6 +130,8 @@ class BaseTelemetryConsumer(ABC):
                 "partition": message.partition,
                 "offset": message.offset,
                 "raw": message.value.decode("utf-8", errors="replace"),
+                # exact bytes (framed Avro is binary), so the event can be re-driven
+                "raw_b64": base64.b64encode(message.value).decode("ascii"),
             }
         ).encode()
         await self._producer.send_and_wait(self.dlq_topic, payload)  # type: ignore[union-attr]

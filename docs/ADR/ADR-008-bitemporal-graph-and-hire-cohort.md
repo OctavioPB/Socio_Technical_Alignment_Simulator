@@ -1,7 +1,7 @@
 # ADR-008 — Bitemporal Collaboration Edges, Event-Sourced Graph and New-Hire Cohort Tracking
 
 **Date:** 2026-12-12  
-**Status:** Proposed  
+**Status:** Accepted (implemented 2026-12-12)  
 **Deciders:** Engineering Lead, Data Engineering Lead  
 **Workstream:** WS2 — Temporal Graph Data (start immediately: it unblocks WS3, WS4 and WS5)  
 **Related:** ADR-001 (Neo4j Community)
@@ -11,7 +11,7 @@
 ## Context
 
 Collaboration relationships in Neo4j hold a single accumulated `weight`. There is no record of
-*when* interactions happened. That blocks most of the roadmap in [research.md](../../research.md):
+*when* interactions happened. That blocks most of the roadmap in [research.md](../research/research.md):
 
 - **Validation (ADR-019):** a backtest needs the graph "as it was" before each past hire, and the
   new hire's edges after it.
@@ -73,10 +73,76 @@ input for every learned or validated component, and it cannot be recovered retro
 - The hire cohort is personal data about employees and falls under ADR-016 (pseudonymisation,
   retention) and ADR-017 (worker information duties).
 
+## Implementation Notes
+
+1. **Event log.** Each consumed event becomes an `:Interaction:ProcessedEvent` node
+   (`pipelines/kafka/interactions.py`): `id` = event id, `ts` (business time),
+   `recorded_at` (system time), `org_id`, `type`, `source_id`, `target_id`, `hours`, `attrs`.
+   The log write and the aggregate update run in one write transaction, so the dedupe check
+   and the update cannot diverge. This also fixed a bug: consumers counted redelivered events
+   twice. Event ids are deterministic (`github:review:{id}`, `github:commit:{repo}:{sha}`).
+2. **Projection invariant.** `r.count = r.baseline_count + #interactions`, and
+   `r.weight = r.count`. Updates are commutative (count + 1, min/max of timestamps, sum of
+   hours), so any order of the same events gives the same graph.
+   `python -m pipelines.kafka.replay` re-reads the topics from offset 0;
+   `--rebuild-only` recomputes every aggregate from the Neo4j log (`rebuild_aggregates`).
+   Both are covered by tests (live == replay == rebuild, order independence).
+3. **Baseline.** History from before this ADR cannot be split into events. Migration
+   `003_bitemporal_edges.cypher` turns each existing weight into `baseline_count`
+   (`origin: 'legacy'`); seeders write `origin: 'seed'`. *Deviation:* the baseline has no
+   timestamps. It appears in as-of queries only without `window_days`, and `known_at` does
+   not filter it.
+4. **Bitemporal fields.** Relationships carry `valid_from` (first event), `valid_to` (set when
+   an engineer leaves, cleared on rehire), `recorded_at`, `count`, `first_event_at`,
+   `last_event_at`, `total_hours`. *Deviation:* `window_days` is a query parameter, not a
+   stored property. Aggregates stay all-time, and windows are computed from the log.
+5. **As-of reads.** `GraphService.get_snapshot(team_id, as_of, window_days, known_at)` and
+   `GET /graph/teams/{id}?as_of=&window_days=&known_at=`. Membership comes from
+   `hired_at`/`left_at` (unknown dates count as always employed). Edges come from the log
+   (`ts <= as_of`, `recorded_at <= known_at`), plus the baseline. The current view hides
+   departed engineers. *Deviation:* team moves are not versioned; an engineer is in their
+   current team at every date.
+6. **Employment.** `PUT /admin/engineers/{id}/employment` (admin, audited) sets `hired_at`,
+   `left_at` and `predicted_result_id`. An HRIS import is left to ADR-016/017.
+7. **Push events and file paths.** New topic `stas.github.push` (`PushEvent`, one per commit,
+   paths only) and `:Contribution` nodes. `PrReviewEvent.files_changed` was added with
+   default `[]`. *Deviation:* review files stay empty until ADR-010 fetches them from the
+   GitHub API (the review webhook does not include them).
+8. **Avro evolution.** Earlier writer schemas live in `schemas/history/*.vN.avsc`.
+   `deserialize` tries the current schema, then each historical writer resolved to the current
+   reader, and requires the bytes to be consumed exactly. Since ADR-011 it is the fallback for unframed messages; framed ones are resolved by
+   registry schema id. `tests/telemetry/test_avro_compat.py` checks that every new field has a
+   default.
+9. **Parquet snapshots.** `Neo4jSnapshotOperator` writes
+   `{STAS_SNAPSHOT_DIR}/{team_id}/{snapshot_id}.parquet` atomically, with a `sha256:` hash of
+   the canonical content (independent of row order and of int/float encoding) in the file
+   metadata and on the `:GraphSnapshot` node. Files are pruned after 730 days by the capture
+   time stored in the file, not by mtime. Compose mounts the `airflow-snapshots` volume;
+   the Airflow image already ships pyarrow.
+10. **Hire cohort.** `stas_hire_cohort` (Mondays 03:00 UTC) runs `HireCohortOperator`
+    (`pipelines/airflow/operators/hire_cohort.py`). For every hire of the last 365 + 14 days it
+    MERGEs `(:HireCohort)-[:OBSERVED_AT]->(:HireCohortObservation)` with the weekly interaction
+    counts (52 weeks) and, at +30/+60/+90/+180/+365 days, the weighted closeness of the hire
+    in the team graph as of that date. The milestone graph uses the log only (baselines have
+    no dates). It first used a trailing 90-day window; since ADR-009 it uses decayed affinity
+    strengths (τ 90 d, blocks excluded), so veterans' years of history do not dwarf a new
+    hire's weeks. `predicted_result_id` is copied from the engineer, joining
+    prediction and outcome. The metric is a self-contained copy of the ADR-006 / Wasserman-Faust
+    closeness (the Airflow image has no `simulation` package);
+    `tests/airflow/test_hire_cohort.py` checks it equals `simulation.metrics` on 75 random
+    graphs.
+11. **Airflow fix found while validating.** All three operators defined a `_log` helper. This
+    shadowed `LoggingMixin._log`, so every operator task failed inside Airflow with
+    `KeyError: '_log'` (unit tests run without Airflow and missed it). The helper was renamed
+    `_info`.
+
 ## Acceptance Criteria
 
-- [ ] Migration `00N_bitemporal_edges.cypher` plus an idempotent backfill script.
-- [ ] `GraphService.get_snapshot(team_id, as_of=datetime)` returns the graph valid at `as_of`.
-- [ ] Replaying a topic from offset 0 into an empty DB reproduces the live aggregates exactly
-      (integration test).
-- [ ] `stas_hire_cohort` DAG passes `airflow dags test`; Parquet snapshots carry a content hash.
+- [x] Migration `003_bitemporal_edges.cypher`, with an idempotent backfill (applied twice
+      without error).
+- [x] `GraphService.get_snapshot(team_id, as_of=datetime)` returns the graph valid at `as_of`
+      (`tests/graph/test_temporal_snapshot.py`).
+- [x] Replaying the topics from offset 0 into an empty DB reproduces the live aggregates
+      exactly (`tests/telemetry/test_interaction_log.py`).
+- [x] `stas_hire_cohort` passes `airflow dags test` (apache/airflow:2.8.0-python3.11 against
+      Neo4j 5.19); Parquet snapshots carry a content hash that `verify_parquet_snapshot` checks.

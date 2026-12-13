@@ -4,7 +4,7 @@
 **Status:** Accepted — implemented in engine 2.0.0 (2026-12-12)  
 **Deciders:** Engineering Lead, Data Science Lead  
 **Workstream:** WS1 — Simulation Correctness (blocking)  
-**Related:** `docs/math/closeness_centrality.tex`, ADR-007, [research.md](../../research.md)
+**Related:** `docs/math/closeness_centrality.tex`, ADR-007, [research.md](../research/research.md)
 
 ---
 
@@ -59,7 +59,7 @@ The implementation departs from the proposal above in three places, all found wh
 1. **Distance is `(w_ref / min(w, w_ref)) ** alpha`, not `1 / w`** (Opsahl, Agneessens &
    Skvoretz 2010, *Social Networks* 32(3)). Plain `1 / w` gives lengths below 1, and
    Wasserman-Faust closeness then exceeds 1. Normalising by `w_ref` (the run's largest base
-   weight, fixed across iterations) keeps every hop ≥ 1, so `C_C ∈ [0, 1]` still holds.
+   weight, fixed across iterations; team edges only since engine 2.1.0, see ADR-007) keeps every hop ≥ 1, so `C_C ∈ [0, 1]` still holds.
    - `alpha = 0` is hop count and `alpha = 1` is inverse weight. The default is `alpha = 0.5`.
    - `alpha` is recorded in `SimulationResult.distance_alpha`.
 2. **Clustering uses a fixed normalisation** (`ŵ = min(w, w_ref) / w_ref`) instead of

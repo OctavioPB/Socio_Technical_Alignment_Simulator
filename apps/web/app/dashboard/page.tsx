@@ -11,6 +11,7 @@ import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
 import { SectionTitle } from "@/components/ui/SectionTitle"
 import type { CentralityScore, CandidateProfile } from "@/lib/api/types"
+import { serverFetch } from "@/lib/api/http-server"
 
 const API = process.env.API_URL ?? "http://localhost:8000"
 
@@ -18,21 +19,21 @@ const API = process.env.API_URL ?? "http://localhost:8000"
 
 async function fetchTeams(): Promise<string[]> {
   try {
-    const r = await fetch(`${API}/graph/teams`, { next: { revalidate: 60 } })
+    const r = await serverFetch(`${API}/graph/teams`, { next: { revalidate: 60 } })
     return r.ok ? (r.json() as Promise<string[]>) : []
   } catch { return [] }
 }
 
 async function fetchCentrality(teamId: string): Promise<CentralityScore[]> {
   try {
-    const r = await fetch(`${API}/graph/metrics/${teamId}`, { next: { revalidate: 300 } })
+    const r = await serverFetch(`${API}/graph/metrics/${teamId}`, { next: { revalidate: 300 } })
     return r.ok ? (r.json() as Promise<CentralityScore[]>) : []
   } catch { return [] }
 }
 
 async function fetchCandidates(): Promise<CandidateProfile[]> {
   try {
-    const r = await fetch(`${API}/candidates/?limit=6`, { next: { revalidate: 60 } })
+    const r = await serverFetch(`${API}/candidates/?limit=6`, { next: { revalidate: 60 } })
     return r.ok ? (r.json() as Promise<CandidateProfile[]>) : []
   } catch { return [] }
 }

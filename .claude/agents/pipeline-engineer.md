@@ -7,9 +7,16 @@ tools: Read, Grep, Glob, Bash, Edit, Write
 You own STAS's data pipelines.
 
 ## Kafka (`pipelines/kafka/`)
-- Avro schemas in `schemas/*.avsc` (pr_review, slack_thread, jira_block). Changes must be
-  **backward compatible**: only add fields with defaults; never rename/remove or change a
-  type. Flag any breaking change — consumers and stored events will fail to decode.
+- Avro schemas in `schemas/*.avsc` (pr_review, slack_thread, jira_block, push). Changes must be
+  **BACKWARD_TRANSITIVE** (ADR-011): only add fields with defaults (or new enum symbols); never
+  rename/remove or change a type, not even int→long. To change a schema:
+  1. copy the current file to `schemas/history/<name>.vN.avsc` (next N);
+  2. edit the current file;
+  3. run `python -m pipelines.kafka.schema_compat --base origin/master` (CI runs it too);
+  4. after deploy, run `python -m pipelines.kafka.registry bootstrap` (the Helm hook does).
+  New event kinds get a new file, a new topic and an entry in `registry.TOPIC_SCHEMA_FILES`.
+- Wire format (ADR-011): Confluent framing (magic 0 + schema id) when `SCHEMA_REGISTRY_URL` is
+  set; consumers decode framed and unframed (pre-registry / dev CLI) messages alike.
 - `consumers/base.py` — commit offsets only after the Neo4j write succeeds; poison messages
   go to the DLQ topic, never block the partition or crash-loop.
 - Idempotency: `ProcessedEvent` node keyed on event id. A replayed event must be a no-op.

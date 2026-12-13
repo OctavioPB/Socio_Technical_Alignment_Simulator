@@ -5,6 +5,9 @@ import Link from "next/link"
 import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
+import { authFetch } from "@/lib/api/http"
+import { SocioTechnicalPanel } from "@/components/risk/SocioTechnicalPanel"
+import type { RobustnessReport, TruckFactorReport } from "@/lib/api/types"
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -23,10 +26,12 @@ type EngineerRiskFixed = {
 type TeamRisk = {
   team_id: string
   resilience_score: number
-  bus_factor: number
+  bus_factor: number  // deprecated (ADR-010): replaced by truck_factor + robustness
   graph_density: number
   engineer_count: number
   engineers: EngineerRiskFixed[]
+  robustness?: RobustnessReport | null
+  truck_factor?: TruckFactorReport | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -106,7 +111,7 @@ export default function RiskPage() {
   const [error, setError] = useState<string>("")
 
   useEffect(() => {
-    fetch(`${API}/graph/teams`)
+    authFetch(`${API}/graph/teams`)
       .then((r) => r.json())
       .then((data) => {
         setTeams(data)
@@ -119,7 +124,7 @@ export default function RiskPage() {
     if (!selectedTeam) return
     setLoading(true)
     setError("")
-    fetch(`${API}/analysis/risk/${selectedTeam}`)
+    authFetch(`${API}/analysis/risk/${selectedTeam}`)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         return r.json()
@@ -350,7 +355,7 @@ export default function RiskPage() {
                 </div>
               </div>
 
-              {/* Bus factor */}
+              {/* Truck factor (ADR-010; bus factor shown only without commit data) */}
               <div
                 style={{
                   backgroundColor: "#ffffff",
@@ -371,33 +376,47 @@ export default function RiskPage() {
                     marginBottom: 12,
                   }}
                 >
-                  Bus factor
+                  {risk.truck_factor ? "Truck factor" : "Bus factor (legacy)"}
                 </div>
-                <div
-                  style={{
-                    fontFamily: "var(--fd)",
-                    fontSize: 56,
-                    fontWeight: 300,
-                    color: risk.bus_factor === 0 ? "var(--status-green)" :
-                           risk.bus_factor <= 2 ? "var(--status-orange)" : "var(--status-red)",
-                    lineHeight: 1,
-                    marginBottom: 6,
-                  }}
-                >
-                  {risk.bus_factor}
-                </div>
-                <p
-                  style={{
-                    fontFamily: "var(--fb)",
-                    fontSize: 11,
-                    color: "var(--mid)",
-                    lineHeight: 1.5,
-                  }}
-                >
-                  {risk.bus_factor === 0
-                    ? "No single points of failure"
-                    : `engineer${risk.bus_factor !== 1 ? "s" : ""} whose departure drops connectivity >15%`}
-                </p>
+                {(() => {
+                  const tf = risk.truck_factor
+                  const value = tf ? tf.value : risk.bus_factor
+                  const color = tf
+                    ? value <= 1 ? "var(--status-red)" : value === 2 ? "var(--status-orange)" : "var(--status-green)"
+                    : value === 0 ? "var(--status-green)" : value <= 2 ? "var(--status-orange)" : "var(--status-red)"
+                  const byId = Object.fromEntries(risk.engineers.map((e) => [e.engineer_id, e.name]))
+                  return (
+                    <>
+                      <div
+                        data-testid="truck-factor-value"
+                        style={{
+                          fontFamily: "var(--fd)",
+                          fontSize: 56,
+                          fontWeight: 300,
+                          color,
+                          lineHeight: 1,
+                          marginBottom: 6,
+                        }}
+                      >
+                        {value}
+                      </div>
+                      <p
+                        style={{
+                          fontFamily: "var(--fb)",
+                          fontSize: 11,
+                          color: "var(--mid)",
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {tf
+                          ? `losing ${tf.removed.map((id) => byId[id] ?? id).join(", ")} orphans over half of ${tf.n_files} files`
+                          : value === 0
+                            ? "No single points of failure (no commit data for a truck factor yet)"
+                            : `engineer${value !== 1 ? "s" : ""} whose departure drops connectivity >15% (no commit data yet)`}
+                      </p>
+                    </>
+                  )
+                })()}
               </div>
 
               {/* Graph density */}
@@ -500,6 +519,13 @@ export default function RiskPage() {
                 </div>
               </div>
             </div>
+
+            <SocioTechnicalPanel
+              teamId={risk.team_id}
+              robustness={risk.robustness}
+              truckFactor={risk.truck_factor}
+              names={Object.fromEntries(risk.engineers.map((e) => [e.engineer_id, e.name]))}
+            />
 
             {/* Engineer risk table */}
             <div
@@ -721,7 +747,7 @@ export default function RiskPage() {
                           padding: "2px 7px",
                         }}
                       >
-                        Bus factor
+                        High impact
                       </span>
                     )}
                     <Link
@@ -760,8 +786,8 @@ export default function RiskPage() {
                   desc: "1 − (max removal impact / 100). A score of 100 means no single engineer collapses connectivity. Below 60 is a hiring signal.",
                 },
                 {
-                  term: "Bus factor",
-                  desc: "Count of engineers whose departure drops team average closeness by more than 15%. A bus factor of 1 means one resignation triggers a crisis.",
+                  term: "Truck factor",
+                  desc: "Avelino et al.: the fewest top authors whose departure leaves over half of the team's files without anyone who knows them, from commit authorship. 1 means one resignation orphans most of the code.",
                 },
                 {
                   term: "Critical path",

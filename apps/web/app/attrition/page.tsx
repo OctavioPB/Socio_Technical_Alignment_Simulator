@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react"
 import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
+import { authFetch } from "@/lib/api/http"
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -138,7 +139,7 @@ export default function AttritionPage() {
   const [error, setError] = useState<string>("")
 
   useEffect(() => {
-    fetch(`${API}/graph/teams`)
+    authFetch(`${API}/graph/teams`)
       .then((r) => r.json())
       .then(setTeams)
       .catch(() => setError("Cannot reach API"))
@@ -149,7 +150,7 @@ export default function AttritionPage() {
     setResult(null)
     setError("")
     try {
-      const r = await fetch(`${API}/graph/teams/${teamId}`)
+      const r = await authFetch(`${API}/graph/teams/${teamId}`)
       if (r.ok) {
         const snap = await r.json()
         const sorted: EngineerNode[] = [...snap.nodes].sort(
@@ -173,7 +174,7 @@ export default function AttritionPage() {
     setResult(null)
     setError("")
     try {
-      const r = await fetch(`${API}/analysis/attrition`, {
+      const r = await authFetch(`${API}/analysis/attrition`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ team_id: selectedTeam, engineer_id: selectedEng }),

@@ -176,6 +176,8 @@ class TestDagBagIntegrity:
             "stas_graph_rebuild",
             "stas_candidate_profile_extract",
             "stas_telemetry_health",
+            "stas_hire_cohort",
+            "stas_validation",
         }
         assert expected.issubset(set(dagbag.dags.keys()))  # type: ignore[attr-defined]
 
@@ -254,3 +256,32 @@ class TestTelemetryHealthDag:
     def test_catchup_disabled(self, dagbag: object) -> None:
         dag = dagbag.get_dag("stas_telemetry_health")  # type: ignore[attr-defined]
         assert dag.catchup is False
+
+
+class TestHireCohortDag:
+    def test_weekly_schedule(self, dagbag: object) -> None:
+        dag = dagbag.get_dag("stas_hire_cohort")  # type: ignore[attr-defined]
+        assert str(dag.schedule_interval) == "0 3 * * 1"
+
+    def test_task_ids(self, dagbag: object) -> None:
+        dag = dagbag.get_dag("stas_hire_cohort")  # type: ignore[attr-defined]
+        assert {t.task_id for t in dag.tasks} == {"record_hire_cohort", "report_cohort"}
+
+    def test_report_runs_after_record(self, dagbag: object) -> None:
+        dag = dagbag.get_dag("stas_hire_cohort")  # type: ignore[attr-defined]
+        assert dag.get_task("report_cohort").upstream_task_ids == {"record_hire_cohort"}
+
+    def test_catchup_disabled_and_owner(self, dagbag: object) -> None:
+        dag = dagbag.get_dag("stas_hire_cohort")  # type: ignore[attr-defined]
+        assert dag.catchup is False
+        assert all(t.owner == "stas-team" for t in dag.tasks)
+
+
+class TestValidationDag:
+    def test_schedule_and_command(self, dagbag: object) -> None:
+        dag = dagbag.dags["stas_validation"]  # type: ignore[attr-defined]
+        assert dag.schedule_interval == "0 5 1 * *"
+        assert dag.max_active_runs == 1
+        (task,) = dag.tasks
+        assert "python -m validation.run --all-orgs --store" in task.bash_command
+        assert task.retries == 0

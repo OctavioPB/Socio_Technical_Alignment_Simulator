@@ -204,8 +204,11 @@ def time_to_value_estimate(closeness: float) -> float:
 def make_distribution(samples: np.ndarray) -> dict:
     """Convert a 1-D numpy array of samples into a MetricDistribution dict.
 
-    ``ci_95`` is the normal-approximation interval for the *mean* (a Monte Carlo
-    error band); ``percentiles`` describe the spread of the outcome itself.
+    ``ci_95`` is the normal-approximation interval for the *mean* and ``mcse`` its
+    Monte Carlo standard error; ``percentiles`` describe the spread of the outcome
+    itself.  ``percentile_mcse`` are bootstrap standard errors of the p5 / p95
+    estimates (fixed bootstrap seed, so the summary stays deterministic): the
+    tails rest on few samples and are much noisier than the mean.
     """
     n = len(samples)
     if n == 0:
@@ -215,12 +218,16 @@ def make_distribution(samples: np.ndarray) -> dict:
             "ci_95": (0.0, 0.0),
             "percentiles": {"p5": 0.0, "p25": 0.0, "p50": 0.0, "p75": 0.0, "p95": 0.0},
             "n_samples": 0,
+            "mcse": 0.0,
+            "percentile_mcse": {"p5": 0.0, "p95": 0.0},
         }
 
     mean = float(np.mean(samples))
     std = float(np.std(samples, ddof=1)) if n > 1 else 0.0
-    margin = 1.96 * std / (n**0.5)
+    mcse = std / (n**0.5)
+    margin = 1.96 * mcse
     p5, p25, p50, p75, p95 = np.percentile(samples, [5, 25, 50, 75, 95])
+    pct_mcse = _bootstrap_percentile_se(samples) if n > 1 else (0.0, 0.0)
 
     return {
         "mean": round(mean, 6),
@@ -234,4 +241,14 @@ def make_distribution(samples: np.ndarray) -> dict:
             "p95": round(float(p95), 6),
         },
         "n_samples": n,
+        "mcse": round(mcse, 6),
+        "percentile_mcse": {"p5": round(pct_mcse[0], 6), "p95": round(pct_mcse[1], 6)},
     }
+
+
+def _bootstrap_percentile_se(samples: np.ndarray, n_boot: int = 200) -> tuple[float, float]:
+    """Bootstrap standard errors of the 5th and 95th percentile estimates."""
+    rng = np.random.default_rng(0)  # fixed: summaries must be deterministic
+    resampled = rng.choice(samples, size=(n_boot, samples.size), replace=True)
+    p5, p95 = np.percentile(resampled, [5, 95], axis=1)
+    return float(np.std(p5, ddof=1)), float(np.std(p95, ddof=1))
