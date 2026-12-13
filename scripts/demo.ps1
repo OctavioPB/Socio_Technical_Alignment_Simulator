@@ -15,7 +15,7 @@
     9.  Prints a URL and credentials summary.
 
 .EXAMPLE
-    .\demo.ps1
+    .\scripts\demo.ps1
 #>
 
 # ── Bootstrap ─────────────────────────────────────────────────────────────────
@@ -25,7 +25,7 @@
 # wraps each line in an ErrorRecord; 'Stop' would turn Docker's progress output
 # into terminating exceptions. Errors are handled explicitly below.
 $ErrorActionPreference = 'Continue'
-$RepoRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$RepoRoot = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { (Get-Location).Path }
 Set-Location $RepoRoot
 
 # Matches the `name:` field in docker-compose.yml

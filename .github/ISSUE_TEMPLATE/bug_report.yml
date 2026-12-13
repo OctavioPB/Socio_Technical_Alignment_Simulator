@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste real employee or candidate data, tokens or `.env` contents. Use synthetic data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Simulation math (simulation/)
+        - Validation (validation/)
+        - API (apps/api/)
+        - Web (apps/web/)
+        - Graph schema / Cypher (graph/)
+        - Pipelines (Kafka / Airflow)
+        - Infra (Docker / k8s / Helm / CI)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, request bodies, seed and team id where relevant.
+      placeholder: |
+        1. make dev && make graph-seed
+        2. POST /simulation/run with ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: Commit SHA, API version, and engine version if a simulation is involved.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      render: shell

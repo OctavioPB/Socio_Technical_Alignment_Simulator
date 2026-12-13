@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+There are two version numbers:
+- the **API version** (`apps/api/main.py`);
+- the **simulation engine version** (`ENGINE_VERSION` in `simulation/monte_carlo.py`). It is
+  recorded in every simulation result and validation report, so results stay traceable to the
+  maths that produced them.
+
+## [Unreleased]
+
+The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
+
+### Added
+- **Predictive validation (ADR-019).**
+  - The `validation/` package:
+    - temporal backtest of past hires, with an automated leakage check;
+    - a synthetic world with a known effect;
+    - out-of-sample ΔR² over a team-only baseline;
+    - calibration, test-retest ICC, incremental validity, survival and power statements.
+  - A release gate against `validation/baselines/synthetic.json`.
+  - The monthly `stas_validation` DAG and `GET /admin/validation/latest`.
+  - A [model card](docs/model-card.md) with a validation section.
+- **Metric suite (ADR-010, engine 2.3.0).**
+  - Brokerage: Burt constraint and effective size.
+  - Δmodularity on a frozen partition, and current-flow closeness and betweenness.
+  - The robustness curve.
+  - The Avelino truck factor, which reproduces the published values for backbone and less.js.
+  - Socio-technical congruence, with `GET /analysis/teams/{id}/congruence`.
+  - The risk-page panel.
+- **Avro Schema Registry (ADR-011).**
+  - Karapace, with BACKWARD_TRANSITIVE compatibility and Confluent wire framing.
+  - The CI compatibility check `python -m pipelines.kafka.schema_compat`.
+  - Schema history under `pipelines/kafka/schemas/history/`.
+- **Multiplex, time-decayed collaboration model (ADR-009, engine 2.2.0).**
+  - Per-layer coefficients and exponential decay τ.
+  - `affinity_graph` as the single graph builder.
+  - A τ backtest helper.
+- **Event-sourced, bitemporal graph (ADR-008).**
+  - The `:Interaction` log as the source of truth, with as-of snapshots (`as_of`,
+    `window_days`, `known_at`).
+  - Replay and rebuild (`python -m pipelines.kafka.replay`).
+  - The hire cohort, with `stas_hire_cohort`.
+  - Parquet snapshots.
+- **Uncertainty model (ADR-007, engine 2.1.0).**
+  - Empirical-Bayes Gamma-Poisson edge rates.
+  - Monte Carlo standard errors.
+  - Paired A/B comparison with common random numbers.
+- **Weighted, stochastic Monte Carlo (ADR-006, engine 2.0.0).**
+  - Strength-to-length transform for path metrics.
+  - Edges disappear when their sampled count is 0.
+  - Vectorised kernels checked against the NetworkX reference.
+- **API authorization (ADR-005).**
+  - `require_auth` on every router, plus roles (`admin`, `recruiter`).
+  - Tenant-scoped Cypher and Redis keys; another tenant's resource is a 404.
+  - A route-coverage test.
+- CI and delivery: GitHub Actions workflows (CI, Docker, E2E, infra, security, release, Claude
+  review) and Dependabot.
+- Contributor documentation: `CONTRIBUTING.md`, `SECURITY.md`, a docs index, a development
+  guide, an architecture overview and per-module READMEs.
+
+### Changed
+- `bus_factor` is deprecated in favour of `truck_factor` and `robustness` (ADR-010).
+- Research notes moved to `docs/research/`, and the demo launcher to `scripts/demo.ps1`.
+- `make test` and `make lint` run on the host, as in CI. The old targets ran inside the API
+  container, which does not contain `tests/` or `validation/`.
+
+### Removed
+- `make sim-run`, which called a module that no longer exists.
+
+## [0.4.0] - 2026-05-31
+
+First public version:
+- graph simulator with Monte Carlo closeness;
+- candidate extraction with the Claude API;
+- telemetry ingestion through Kafka;
+- Airflow DAGs;
+- dashboard, risk, attrition and admin pages;
+- shareable reports.
