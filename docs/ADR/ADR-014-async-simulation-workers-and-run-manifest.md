@@ -115,7 +115,8 @@ derived from it. So:
 
 The snapshot hash excludes only `snapshot_id`, a fresh UUID on every read. It keeps
 `captured_at`, because tenure features are measured from it. `GraphService.get_team_graph`
-now takes "now" at **minute resolution** (capture time and decay reference). Otherwise every
+now takes "now" at **minute resolution**. The capture time rounds down. The decay reference
+rounds up, so the log query (`ts <= $ref`) still counts an event recorded seconds ago. Otherwise every
 read would differ by microseconds and nothing would ever be reused. The effect on decayed
 strengths is below 0.001 % at τ = 90 days.
 

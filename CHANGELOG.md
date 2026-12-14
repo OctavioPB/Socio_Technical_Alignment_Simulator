@@ -115,7 +115,8 @@ The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
 ### Changed
 - The API image is production-only: no `--reload`, no `[dev]` extras, and `GIT_SHA` is set at
   build time. Compose builds it with `INSTALL_EXTRAS="[dev]"` and runs `--reload` (ADR-014).
-- Current team snapshots take "now" at minute resolution. Identical simulations within a
+- Current team snapshots take "now" at minute resolution (capture time rounded down, decay
+  reference rounded up). Identical simulations within a
   minute share a cached result; decayed strengths move by less than 0.001 % (ADR-014).
 - Simulation result ids are derived from the inputs instead of being random, so a repeated
   run returns the same id.

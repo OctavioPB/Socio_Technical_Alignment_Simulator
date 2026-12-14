@@ -138,15 +138,17 @@ class GraphService:
 
         "Now" has minute resolution (ADR-014): the snapshot's capture time and decay
         reference are inputs of a simulation, so reads of an unchanged graph within
-        the same minute give the same snapshot, and the same cache key.
+        the same minute give the same snapshot, and the same cache key.  The capture
+        time rounds down; the decay reference rounds up, so the log query
+        (``ts <= $ref``) still includes an event recorded seconds ago.
         """
         config = multiplex_config()
-        now = datetime.now(tz=UTC).replace(second=0, microsecond=0)
+        now, ref = _minute_bounds(datetime.now(tz=UTC))
         async with self._driver.session() as session:
             nodes = await self._fetch_team_nodes(session, team_id)
             edges = await self._fetch_team_edges(session, team_id)
             if config.decays and edges:
-                params = self._decay_params(config, [n.id for n in nodes], now)
+                params = self._decay_params(config, [n.id for n in nodes], ref)
                 parts = await self._decay_parts(session, params, with_baseline=True)
                 decayed = {
                     (p["source_id"], p["target_id"], p["relationship"]): p["decayed"]
@@ -171,7 +173,7 @@ class GraphService:
             captured_at=now,
             nodes=nodes,
             edges=edges,
-            **_decay_meta(config, now if edges else None),
+            **_decay_meta(config, ref if edges else None),
         )
 
     def _decay_params(
@@ -721,6 +723,12 @@ def _merge_edge_parts(parts: list[dict[str, Any]], decays: bool = False) -> list
             )
         )
     return edges
+
+
+def _minute_bounds(t: datetime) -> tuple[datetime, datetime]:
+    """(start of t's minute, end of it): the end is t itself when t is on the minute."""
+    floor = t.replace(second=0, microsecond=0)
+    return floor, floor if floor == t else floor + timedelta(minutes=1)
 
 
 def _decay_meta(config: MultiplexConfig, reference: datetime | None) -> dict[str, Any]:
