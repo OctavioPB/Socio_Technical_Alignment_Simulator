@@ -46,6 +46,13 @@ closeness centrality, silo risk and time-to-value.
   `validation/edge_eval.py` comparison and a deliberate gate-baseline update. The model uses only
   features a node without edges has, and trains by edge hold-out, never by leaving a node out
   (that leaks the label into the partner's degree).
+- Simulation execution (ADR-014): `apps/api/services/sim_jobs.py` is the one execution path for
+  both the API (`SIMULATION_EXECUTOR=inline`) and the worker (`queue`, `python -m apps.api.worker`).
+  Every result carries a `RunManifest` (`simulation/manifest.py`). Its `inputs_sha256` is both
+  the cache key and the result id, so anything that changes a result must be in
+  `INPUT_FIELDS` (or the snapshot): otherwise a stale result is served as current.
+  No new queue dependency (arq) without a reason; the Redis queue tests need an explicit
+  `STAS_TEST_REDIS_URL` and must never flush a database.
 - Team edge rates are empirical-Bayes Gamma-Poisson with a Poisson fallback (ADR-007); `w_ref`
   comes from team counts only. `compare()` uses common random numbers: a candidate's marginal
   must equal its stand-alone `run()` with the same seed (`test_uncertainty.py`).

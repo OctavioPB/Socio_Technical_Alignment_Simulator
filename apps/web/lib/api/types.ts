@@ -162,6 +162,31 @@ export interface SimulationResult {
     probability: number | null
     top_features: { feature: string; contribution: number }[]
   }[]
+  manifest?: RunManifest | null  // ADR-014
+}
+
+/** What produced a result (ADR-014). inputs_sha256 is the cache key and the result id. */
+export interface RunManifest {
+  run_id: string
+  inputs_sha256: string
+  kind: "run" | "compare"
+  team_id: string
+  snapshot_id: string
+  edge_list_sha256: string
+  candidate_profile_sha256: string
+  co_candidates_sha256: string[]
+  seed: number
+  n_iterations_requested: number
+  n_iterations_used: number | null
+  mcse_tolerance: number | null
+  engine_version: string
+  code_version: string
+  model_versions: Record<string, unknown>
+  nlp_model_id: string | null
+  prompt_sha256: string | null
+  executor: "inline" | "queue"
+  created_at: string
+  requested_by: string | null
 }
 
 export type ComparedMetric =
@@ -203,6 +228,7 @@ export interface ComparisonResult {
   results: SimulationResult[]
   pairwise: PairwiseComparison[]
   prob_best: Record<string, Record<string, number>>  // metric -> candidate_id -> P(best)
+  manifest?: RunManifest | null  // ADR-014
 }
 
 // ── react-force-graph-2d graph data shapes ────────────────────────────────────

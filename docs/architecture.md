@@ -63,6 +63,9 @@ the maths is in [math/closeness_centrality.tex](math/closeness_centrality.tex).
    risk, brokerage, Δmodularity, current flow and congruence coverage. It reports means,
    intervals and Monte Carlo standard errors. `compare` runs several candidates on the same
    random draws.
+   The run executes in the API process (`SIMULATION_EXECUTOR=inline`) or on a worker that takes
+   it from a Redis queue (`queue`, ADR-014). Each result carries a run manifest: input hashes,
+   versions and requester. The manifest's input hash is the cache key and the result id.
 4. **Delivery.** Results stream over SSE to the simulator. A shareable report gets a 7-day
    token.
 
@@ -102,7 +105,10 @@ See [validation/README.md](../validation/README.md) and [model-card.md](model-ca
 
 - **Local:** Docker Compose (`docker-compose.yml`).
 - **Kubernetes:** raw manifests in `k8s/` or the Helm chart in `k8s/helm/`.
-- **Images:** `docker/Dockerfile.api` and `docker/Dockerfile.web`.
+- **Images:** `docker/Dockerfile.api` (API, simulation worker and telemetry consumer; production
+  build without dev extras) and `docker/Dockerfile.web`.
+- **Simulation workers (ADR-014):** the compose `worker` service, `k8s/worker/`, or Helm
+  `worker.*`. Scale them with simulation load; the API pods then only wait on Redis.
 - **Observability:** Prometheus metrics plus Grafana dashboards (`docker/grafana/`) and Sentry
   (ADR-004).
 - **Operations:** see the [runbook](runbook.md).

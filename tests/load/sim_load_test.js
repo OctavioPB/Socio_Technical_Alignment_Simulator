@@ -62,7 +62,9 @@ function makePayload(vu) {
       team_id: TEAM_ID,
     },
     n_iterations: 500,
-    seed: vu,
+    // A fresh seed per request: identical inputs are served from the result cache
+    // (ADR-014), which would measure Redis instead of the engine.
+    seed: vu * 100000 + __ITER,
   })
 }
 

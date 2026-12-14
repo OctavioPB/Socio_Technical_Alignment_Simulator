@@ -4,13 +4,21 @@
   "schemaVersion": 38,
   "version": 1,
   "refresh": "30s",
-  "time": { "from": "now-3h", "to": "now" },
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
   "panels": [
     {
       "id": 1,
       "title": "Simulation Throughput (req/min)",
       "type": "timeseries",
-      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
         {
           "expr": "rate(stas_http_requests_total{path=~\"/simulation/run.*\",status_code=\"200\"}[2m]) * 60",
@@ -26,7 +34,12 @@
       "id": 2,
       "title": "Simulation Duration p50/p95/p99 (seconds)",
       "type": "timeseries",
-      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.50, rate(stas_simulation_duration_seconds_bucket[5m]))",
@@ -46,7 +59,12 @@
       "id": 3,
       "title": "NLP Extraction Latency p50/p95 (seconds)",
       "type": "timeseries",
-      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.50, rate(stas_nlp_extraction_latency_seconds_bucket{cached=\"false\"}[5m]))",
@@ -62,7 +80,12 @@
       "id": 4,
       "title": "API p99 Latency by Endpoint (seconds)",
       "type": "timeseries",
-      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
       "targets": [
         {
           "expr": "histogram_quantile(0.99, sum by(path) (rate(stas_http_request_duration_seconds_bucket[5m])))",
@@ -74,20 +97,36 @@
       "id": 5,
       "title": "Kafka Consumer Lag (seconds)",
       "type": "stat",
-      "gridPos": { "x": 0, "y": 16, "w": 8, "h": 4 },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 4
+      },
       "targets": [
         {
           "expr": "max(stas_kafka_consumer_lag_seconds) by (topic)",
           "legendFormat": "{{topic}}"
         }
       ],
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } }
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
     },
     {
       "id": 6,
       "title": "HTTP Error Rate (4xx/5xx)",
       "type": "timeseries",
-      "gridPos": { "x": 8, "y": 16, "w": 16, "h": 4 },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 16,
+        "h": 4
+      },
       "targets": [
         {
           "expr": "rate(stas_http_requests_total{status_code=~\"4..\"}[2m]) * 60",
@@ -96,6 +135,65 @@
         {
           "expr": "rate(stas_http_requests_total{status_code=~\"5..\"}[2m]) * 60",
           "legendFormat": "5xx/min"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Simulation Queue Depth (ADR-014)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "max(stas_simulation_queue_depth)",
+          "legendFormat": "waiting jobs"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Worker Job Duration p50/p95 (seconds)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le, kind) (rate(stas_simulation_job_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50 {{kind}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(stas_simulation_job_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Job Failures and Cache Hit Rate",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(stas_simulation_job_failures_total[5m])) * 60",
+          "legendFormat": "failures/min {{kind}}"
+        },
+        {
+          "expr": "sum(rate(stas_simulation_cache_total{outcome=\"hit\"}[15m])) / clamp_min(sum(rate(stas_simulation_cache_total[15m])), 1e-9)",
+          "legendFormat": "cache hit rate"
         }
       ]
     }

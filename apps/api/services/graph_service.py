@@ -135,9 +135,13 @@ class GraphService:
 
         Edges carry ADR-009 decayed strengths measured from now, unless decay is
         disabled (``GRAPH_DECAY_TAU_DAYS <= 0``).
+
+        "Now" has minute resolution (ADR-014): the snapshot's capture time and decay
+        reference are inputs of a simulation, so reads of an unchanged graph within
+        the same minute give the same snapshot, and the same cache key.
         """
         config = multiplex_config()
-        now = datetime.now(tz=UTC)
+        now = datetime.now(tz=UTC).replace(second=0, microsecond=0)
         async with self._driver.session() as session:
             nodes = await self._fetch_team_nodes(session, team_id)
             edges = await self._fetch_team_edges(session, team_id)

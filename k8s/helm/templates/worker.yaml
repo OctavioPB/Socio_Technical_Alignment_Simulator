@@ -1,0 +1,84 @@
+{{- if .Values.worker.enabled }}
+# ADR-014: simulation workers. They take Monte Carlo jobs from the Redis queue, so
+# simulations don't compete with API request handling. Same image as the API.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stas-worker
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: stas-worker
+    {{- include "stas.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  selector:
+    matchLabels:
+      app: stas-worker
+  template:
+    metadata:
+      labels:
+        app: stas-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.worker.metricsPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      # A job in progress finishes before the worker exits (SIGTERM stops the loop);
+      # a killed job is re-queued by another worker after its heartbeat goes stale.
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      containers:
+        - name: worker
+          image: {{ .Values.global.imageRegistry }}/{{ .Values.api.image.name }}:{{ .Values.global.imageTag }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["python", "-m", "apps.api.worker"]
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.worker.metricsPort }}
+          env:
+            - name: METRICS_PORT
+              value: {{ .Values.worker.metricsPort | quote }}
+          envFrom:
+            - configMapRef:
+                name: stas-config
+            - secretRef:
+                name: {{ .Values.secrets.existingSecret }}
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+{{- if .Values.worker.hpa.enabled }}
+---
+# Scales on queue depth. Needs the metric exposed to the HPA as an external metric
+# (e.g. prometheus-adapter or KEDA mapping stas_simulation_queue_depth).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: stas-worker
+  namespace: {{ .Values.global.namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: stas-worker
+  minReplicas: {{ .Values.worker.hpa.minReplicas }}
+  maxReplicas: {{ .Values.worker.hpa.maxReplicas }}
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: stas_simulation_queue_depth
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.worker.hpa.targetQueueDepthPerWorker | quote }}
+{{- end }}
+{{- end }}

@@ -104,6 +104,7 @@ jobs:
           ANTHROPIC_API_KEY: "sk-ant-test"
           KAFKA_BOOTSTRAP_SERVERS: "localhost:9092"
           REDIS_URL: "redis://localhost:6379"
+          STAS_TEST_REDIS_URL: "redis://localhost:6379/15"  # ADR-014 queue tests
           GITHUB_WEBHOOK_SECRET: ""
           SLACK_SIGNING_SECRET: ""
           JIRA_WEBHOOK_SECRET: ""

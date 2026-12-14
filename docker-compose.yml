@@ -130,6 +130,8 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
+      args:
+        INSTALL_EXTRAS: "[dev]"  # the image itself is production-only (ADR-014)
     command: python -m pipelines.kafka.registry bootstrap
     environment:
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
@@ -226,12 +228,16 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
+      args:
+        INSTALL_EXTRAS: "[dev]"  # the image itself is production-only (ADR-014)
+    command: uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --reload
     env_file: .env
     environment:
       NEO4J_URI: bolt://neo4j:7687
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       REDIS_URL: redis://redis:6379
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      SIMULATION_EXECUTOR: queue  # ADR-014: the worker service runs simulations
     ports:
       - "8000:8000"
     volumes:
@@ -245,6 +251,8 @@ services:
         condition: service_healthy
       schema-registry-init:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
       interval: 15s
@@ -254,11 +262,37 @@ services:
     networks:
       - stas-net
 
+  # ─── Simulation worker (ADR-014) ─────────────────────────────────────────
+  # Runs queued Monte Carlo jobs so they don't compete with API requests.
+  # Scale with: docker compose up -d --scale worker=3
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+      args:
+        INSTALL_EXTRAS: "[dev]"
+    command: python -m apps.api.worker
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379
+      METRICS_PORT: "9100"
+    volumes:
+      - ./apps/api:/app/apps/api
+      - ./simulation:/app/simulation
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: on-failure
+    networks:
+      - stas-net
+
   # ─── Telemetry consumer service ───────────────────────────────────────────
   telemetry:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
+      args:
+        INSTALL_EXTRAS: "[dev]"  # the image itself is production-only (ADR-014)
     command: python -m pipelines.kafka.consumer_main
     env_file: .env
     environment:

@@ -3,7 +3,7 @@ SHELL := bash
 
 .PHONY: help install dev dev-down dev-logs test test-python test-graph test-web lint lint-python \
         lint-web typecheck graph-migrate graph-seed validate validate-gate dag-test kafka-events \
-        telemetry-logs deploy-staging deploy-prod k8s-apply k8s-diff helm-lint load-test pii-audit \
+        telemetry-logs deploy-staging deploy-prod k8s-apply k8s-diff helm-lint load-test load-test-graph pii-audit \
         bundle-analyze
 
 PYTHON ?= python
@@ -45,6 +45,7 @@ help:
 	@echo ""
 	@echo "Performance + security:"
 	@echo "  make load-test                      k6 load test (50 VUs)"
+	@echo "  make load-test-graph                k6: /graph latency under 10 simulations (ADR-014)"
 	@echo "  make pii-audit ARGS='--log-dir /var/log/stas'   PII scan"
 	@echo "  make bundle-analyze                 Next.js bundle report"
 
@@ -139,6 +140,7 @@ k8s-apply:
 	kubectl apply -R -f k8s/redis/
 	kubectl apply -R -f k8s/kafka/
 	kubectl apply -R -f k8s/api/
+	kubectl apply -R -f k8s/worker/
 	kubectl apply -R -f k8s/web/
 	kubectl apply -f k8s/ingress.yaml
 
@@ -180,6 +182,11 @@ deploy-prod:
 load-test:
 	@which k6 > /dev/null || (echo "k6 not found. Install: https://k6.io/docs/get-started/installation/" && exit 1)
 	k6 run $(ARGS) tests/load/sim_load_test.js
+
+# ADR-014: /graph/* latency while 10 simulations run (SIMS=0 for the baseline)
+load-test-graph:
+	@which k6 > /dev/null || (echo "k6 not found. Install: https://k6.io/docs/get-started/installation/" && exit 1)
+	k6 run $(ARGS) tests/load/graph_latency_under_sim.js
 
 # ─── Security tooling ─────────────────────────────────────────────────────────
 
