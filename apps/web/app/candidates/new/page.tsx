@@ -14,6 +14,7 @@ import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
 import type { CandidateProfile } from "@/lib/api/types"
+import { authFetch } from "@/lib/api/http"
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -58,7 +59,7 @@ export default function NewCandidatePage() {
     setError(null)
 
     try {
-      const res = await fetch(`${BASE}/candidates/extract`, {
+      const res = await authFetch(`${BASE}/candidates/extract`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

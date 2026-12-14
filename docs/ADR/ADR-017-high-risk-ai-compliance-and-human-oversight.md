@@ -45,7 +45,7 @@ Other regimes add overlapping duties:
 - **Illinois:** HB 3773, in force since 1 Jan 2026.
 
 None of this is legal advice; requirements are summarised from the sources in
-[research.md](../../research.md).
+[research.md](../research/research.md).
 
 ## Decision
 

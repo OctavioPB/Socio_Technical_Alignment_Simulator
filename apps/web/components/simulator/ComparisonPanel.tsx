@@ -1,4 +1,4 @@
-import type { SimulationResult } from "@/lib/api/types"
+import type { ComparedMetric, ComparisonResult, SimulationResult } from "@/lib/api/types"
 import { CentralityRingChart } from "./CentralityRingChart"
 
 interface Props {
@@ -6,6 +6,9 @@ interface Props {
   slotB: SimulationResult
   nameA?: string
   nameB?: string
+  /** Paired (common-random-numbers) comparison of the same two candidates, if available. */
+  comparison?: ComparisonResult | null
+  comparisonPending?: boolean
 }
 
 interface MetricRowProps {
@@ -13,9 +16,34 @@ interface MetricRowProps {
   valueA: number
   valueB: number
   lowerIsBetter?: boolean
+  /** P(A better than B) from the paired comparison; ties count half. */
+  probA?: number | null
 }
 
-function MetricRow({ label, valueA, valueB, lowerIsBetter = false }: MetricRowProps) {
+/**
+ * P(A better than B) for one metric, oriented to the panel's A/B slots.
+ * Ties are split evenly, matching the engine's P(best).
+ */
+function probABetter(
+  comparison: ComparisonResult | null | undefined,
+  idA: string,
+  idB: string,
+  metric: ComparedMetric,
+): number | null {
+  if (!comparison) return null
+  for (const pair of comparison.pairwise) {
+    const forward = pair.candidate_a === idA && pair.candidate_b === idB
+    const reverse = pair.candidate_a === idB && pair.candidate_b === idA
+    if (!forward && !reverse) continue
+    const m = pair.metrics.find((x) => x.metric === metric)
+    if (!m) return null
+    const p = m.prob_a_better + m.prob_tie / 2
+    return forward ? p : 1 - p
+  }
+  return null
+}
+
+function MetricRow({ label, valueA, valueB, lowerIsBetter = false, probA }: MetricRowProps) {
   const aWins = lowerIsBetter ? valueA < valueB : valueA > valueB
   const bWins = lowerIsBetter ? valueB < valueA : valueB > valueA
 
@@ -69,6 +97,21 @@ function MetricRow({ label, valueA, valueB, lowerIsBetter = false }: MetricRowPr
         }}
       >
         {label}
+        {probA != null && (
+          <div
+            title="Share of simulated scenarios (same team draws for both) in which A beats B"
+            style={{
+              marginTop: 3,
+              fontSize: 9,
+              letterSpacing: "0.5px",
+              textTransform: "none",
+              fontWeight: 500,
+              color: "var(--dark)",
+            }}
+          >
+            P(A better) {(probA * 100).toFixed(0)}%
+          </div>
+        )}
       </div>
 
       {/* Slot B value */}
@@ -98,7 +141,17 @@ function MetricRow({ label, valueA, valueB, lowerIsBetter = false }: MetricRowPr
   )
 }
 
-export function ComparisonPanel({ slotA, slotB, nameA, nameB }: Props) {
+export function ComparisonPanel({
+  slotA,
+  slotB,
+  nameA,
+  nameB,
+  comparison,
+  comparisonPending = false,
+}: Props) {
+  const p = (metric: ComparedMetric) =>
+    probABetter(comparison, slotA.candidate_id, slotB.candidate_id, metric)
+
   return (
     <div
       data-testid="comparison-panel"
@@ -203,24 +256,85 @@ export function ComparisonPanel({ slotA, slotB, nameA, nameB }: Props) {
           label="Closeness"
           valueA={slotA.closeness_centrality.mean}
           valueB={slotB.closeness_centrality.mean}
+          probA={p("closeness_centrality")}
         />
         <MetricRow
           label="TTV (wks)"
           valueA={slotA.time_to_value_weeks.mean}
           valueB={slotB.time_to_value_weeks.mean}
           lowerIsBetter
+          probA={p("time_to_value_weeks")}
         />
         <MetricRow
           label="Silo risk"
           valueA={slotA.silo_risk_score.mean}
           valueB={slotB.silo_risk_score.mean}
           lowerIsBetter
+          probA={p("silo_risk_score")}
         />
         <MetricRow
           label="Betweenness Δ"
           valueA={slotA.betweenness_delta.mean}
           valueB={slotB.betweenness_delta.mean}
+          lowerIsBetter
+          probA={p("betweenness_delta")}
         />
+
+        {/* ADR-010 brokerage and diffusion (engine ≥ 2.3.0) */}
+        {slotA.constraint && slotB.constraint && (
+          <MetricRow
+            label="Constraint"
+            valueA={slotA.constraint.mean}
+            valueB={slotB.constraint.mean}
+            lowerIsBetter
+            probA={p("constraint")}
+          />
+        )}
+        {slotA.modularity_delta && slotB.modularity_delta && (
+          <MetricRow
+            label="Modularity Δ"
+            valueA={slotA.modularity_delta.mean}
+            valueB={slotB.modularity_delta.mean}
+            lowerIsBetter
+            probA={p("modularity_delta")}
+          />
+        )}
+        {slotA.current_flow_closeness && slotB.current_flow_closeness && (
+          <MetricRow
+            label="Flow closeness"
+            valueA={slotA.current_flow_closeness.mean}
+            valueB={slotB.current_flow_closeness.mean}
+            probA={p("current_flow_closeness")}
+          />
+        )}
+        {slotA.congruence_coverage && slotB.congruence_coverage && (
+          <MetricRow
+            label="Gaps brokered"
+            valueA={slotA.congruence_coverage.mean}
+            valueB={slotB.congruence_coverage.mean}
+            probA={p("congruence_coverage")}
+          />
+        )}
+
+        {/* Paired-comparison footnote */}
+        <div
+          data-testid="comparison-footnote"
+          style={{
+            fontFamily: "var(--fb)",
+            fontSize: 10,
+            color: "var(--mid)",
+            marginTop: 10,
+            lineHeight: 1.4,
+          }}
+        >
+          {comparison
+            ? `P(A better) from ${comparison.n_iterations} paired scenarios: both candidates ` +
+              "joined the same simulated team. Betweenness Δ: lower means fewer new bottlenecks; " +
+              "constraint and modularity Δ: lower means the candidate bridges groups."
+            : comparisonPending
+              ? "Computing paired probabilities…"
+              : "Means from independent runs. Lower betweenness Δ means fewer new bottlenecks."}
+        </div>
       </div>
     </div>
   )

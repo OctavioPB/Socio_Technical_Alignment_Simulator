@@ -1,8 +1,8 @@
 # STAS Operations Runbook
 
-**Last updated:** 2026-05-18 | **Version:** 0.4.0
+**Last updated:** 2026-12-12 | **Version:** 0.4.0
 
-This runbook covers the top 5 failure scenarios for the Socio-Technical Alignment Simulator in production. For each scenario: symptoms, diagnosis, immediate remediation, and root-cause fix.
+This runbook covers the top 8 failure scenarios for the Socio-Technical Alignment Simulator in production. For each scenario: symptoms, diagnosis, immediate remediation, and root-cause fix.
 
 ---
 
@@ -169,6 +169,151 @@ kubectl set env deployment/stas-api -n stas LOG_LEVEL=INFO
 - High latency: check `_README_CHAR_LIMIT` and `_FILE_CHAR_LIMIT` — reduce if GitHub content is too large
 
 ---
+
+## 6. Authentication and Tenant Data (ADR-005)
+
+### Symptoms
+- The API pod crash-loops with `AuthConfigurationError: CLERK_JWKS_URL is empty while ENVIRONMENT=production`
+- Every request returns 401, or 503 `Auth service unavailable`
+- After upgrading, a team disappears from the UI (404 / empty team list)
+
+### Diagnosis
+```bash
+# Is the JWKS URL configured, and reachable from the pod?
+kubectl exec -n stas deploy/stas-api -- printenv CLERK_JWKS_URL
+kubectl exec -n stas deploy/stas-api -- python -c "import httpx,os;print(httpx.get(os.environ['CLERK_JWKS_URL']).status_code)"
+
+# Which tenant owns the team's nodes? (nodes without org_id are invisible to everyone)
+# Cypher: MATCH (e:Engineer {team: $team}) RETURN e.org_id, count(*)
+```
+
+### Immediate Remediation
+- **Crash-loop:** set `CLERK_JWKS_URL` in the `stas-secrets` secret. The dev bypass is never
+  allowed in production.
+- **503 from auth:** this is a Clerk JWKS outage. Keys are cached for 1 h, so only pods that
+  started during the outage are affected. Restart them once Clerk recovers.
+- **401 with `Token was issued for another application`:** add the web origin to
+  `CLERK_AUTHORIZED_PARTIES`.
+- **Missing teams after the ADR-005 upgrade:** data written before migration 002 has no
+  `org_id`. Assign it to the owning Clerk organization (dev: tenant `dev-org`, or simply
+  re-run `POST /admin/seed` / `make graph-seed`):
+  ```cypher
+  MATCH (e:Engineer) WHERE e.org_id IS NULL AND e.team IN $teams
+  SET e.org_id = $org_id
+  ```
+
+### Roles
+| Clerk organization role | STAS role | Can |
+|---|---|---|
+| `org:admin` | admin | everything, incl. `/admin/*` (with `X-Confirm-Destructive`) |
+| `org:recruiter` (custom role) | recruiter | run simulations, extract candidates, attrition what-ifs |
+| any other (`org:member`, …) | viewer | read teams, results, risk |
+| no organization | `AUTH_PERSONAL_ROLE` (default viewer) | in their own personal tenant |
+
+Destructive admin actions are logged on the `stas.audit` logger (actor, tenant, target, counts).
+
+---
+
+## 7. Graph Aggregates Wrong or Missing History (ADR-008)
+
+### Symptoms
+- A relationship's `weight` disagrees with the interactions behind it, or a team graph changed
+  after a consumer bug, a partial restore or a manual edit.
+- `GET /graph/teams/{id}?as_of=…` returns fewer edges than expected.
+- `stas_hire_cohort` records no hires.
+
+### Diagnosis
+- The `:Interaction` log is the source of truth; relationships are a projection of it.
+  Invariant: `r.count = r.baseline_count + #interactions` and `r.weight = r.count`.
+  ```cypher
+  MATCH (s:Engineer)-[r:REVIEWS_PR_OF]->(t:Engineer)
+  OPTIONAL MATCH (i:Interaction {org_id: s.org_id, type: 'REVIEWS_PR_OF',
+                                 source_id: s.id, target_id: t.id})
+  WITH r, count(i) AS n
+  WHERE r.count <> coalesce(r.baseline_count, 0) + n OR r.weight <> r.count
+  RETURN count(r) AS broken
+  ```
+- `baseline_count` holds history from before ADR-008 (`origin: 'legacy'`) or seed data
+  (`origin: 'seed'`). It has no timestamps: as-of queries only see it when there is no
+  `window_days`, and `known_at` does not filter it.
+- No cohort records: check that engineers have `hired_at`
+  (`PUT /admin/engineers/{id}/employment`), and that hires are less than 379 days old.
+
+### Immediate Remediation
+- Recompute every aggregate from the Neo4j log (fast, no Kafka needed):
+  `python -m pipelines.kafka.replay --rebuild-only`
+- If the log itself is incomplete, replay the Kafka topics from offset 0 into the log
+  (idempotent: duplicates are skipped by `event_id`): `python -m pipelines.kafka.replay`.
+  Only offsets still retained by Kafka can be replayed.
+
+### Root Cause Fix
+- Migrations must run in order: `002_tenant_scoping` before `003_bitemporal_edges` (the 003
+  backfill turns every existing weight into a `legacy` baseline; it is idempotent).
+- Never write `r.weight` directly: consumers go through `record_interaction`, seeders set
+  `baseline_count`.
+- Parquet snapshots (`$STAS_SNAPSHOT_DIR/{team_id}/{snapshot_id}.parquet`, Airflow volume
+  `airflow-snapshots`, kept 24 months) restore any past graph. Check one with
+  `verify_parquet_snapshot(path)` from `pipelines/airflow/operators/neo4j_snapshot.py` before
+  relying on it; a `False` means the file no longer matches the hash written at capture time.
+
+---
+
+## 8. Schema Registry / Avro Decoding Failures (ADR-011)
+
+### Symptoms
+- DLQ growth with `ValueError: message does not match the current or any historical schema
+  version`, or `SchemaRegistryError` in consumer logs.
+- API logs `Schema registry unavailable — publishing <topic> unframed`.
+- A deploy's `schema-registry-bootstrap` Job fails with HTTP 409.
+
+### Diagnosis
+- `curl $SCHEMA_REGISTRY_URL/subjects` — registry up? Expected subjects: `<topic>-value` for the
+  four telemetry topics.
+- `curl $SCHEMA_REGISTRY_URL/config/<subject>` must say `BACKWARD_TRANSITIVE`.
+- A 409 on bootstrap means a schema change that CI should have rejected: run
+  `python -m pipelines.kafka.schema_compat --base <last released tag>`.
+- DLQ entries carry `raw_b64` (exact bytes). Byte 0 = `0x00` plus a 4-byte id is a framed
+  message; look the id up with `curl $SCHEMA_REGISTRY_URL/schemas/ids/<id>`.
+
+### Immediate Remediation
+- Registry down: consumers fail only on framed messages whose schema id they have not cached.
+  Those go to the DLQ and can be re-driven once the registry is back. The API keeps publishing
+  with embedded schemas, which every consumer can decode.
+- Registry state lost (for example, the `_schemas` topic was deleted): run
+  `python -m pipelines.kafka.registry bootstrap`. It re-registers every version in
+  `schemas/history/` and the current one. Ids may change; framed messages written with the old
+  ids then fail. Restore the `_schemas` topic from backup rather than re-bootstrapping when
+  framed data must stay readable.
+
+### Root Cause Fix
+- Never edit a schema without first archiving it in `schemas/history/`, and keep the
+  `schema-compat` CI check required.
+- Keep `_schemas` with replication ≥ 3 in production (`schemaRegistry.replicationFactor`).
+
+---
+
+## 9. Validation Backtest Failing (ADR-019)
+
+### Symptoms
+- The monthly `stas_validation` DAG run is red (it does not retry).
+- `GET /admin/validation/latest` returns 404 or an old report.
+
+### Diagnosis
+- `LeakageError` in the task log: a fold has evidence dated at or after the hire date, undated
+  evidence, or the hire already in the as-of graph. Typical causes are a wrong `hired_at` in the
+  HRIS import, or interactions imported with a missing or zero `ts`.
+- "no tenant has mature hires": nobody was hired more than 90 days ago with a hire-cohort
+  record. Check that `stas_hire_cohort` runs.
+- `ModuleNotFoundError: simulation` / `scipy`: the Airflow container lacks the read-only mounts
+  under `/opt/airflow/stas`, or `_PIP_ADDITIONAL_REQUIREMENTS` is incomplete (see `docker-compose.yml`).
+
+### Immediate Remediation
+- Do **not** skip or relax the leakage check. Fix the offending dates (an HRIS correction, or
+  `python -m pipelines.kafka.replay --rebuild-only` after correcting interactions), then rerun:
+  `cd /opt/airflow/stas && python -m validation.run --org <org_id> --store --out /opt/airflow/snapshots/validation`.
+- If the release gate (`TestGate`) fails in CI after an engine change, the engine got worse on the
+  synthetic backtest. Fix the engine, or regenerate the baseline (`python -m validation.baseline`)
+  only with a written justification in the same PR.
 
 ## Useful Commands
 

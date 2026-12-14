@@ -12,7 +12,7 @@ Las técnicas más ambiciosas exigen datos de resultado que STAS todavía no reg
 
 ## Cinco defectos actuales invalidan los resultados que STAS ya muestra
 
-**1. El Monte Carlo produce varianza cero.** La verificación empírica (`research_notes/Técnicas para ampliar STAS/verificacion_empirica.md`) ejecutó `simulation/monte_carlo.py` con los fixtures `_make_snapshot()` y `_make_candidate()` de `simulation/tests/test_monte_carlo.py`. Con 500 iteraciones y seed=7 obtuvo:
+**1. El Monte Carlo produce varianza cero.** La verificación empírica ([`notes/verificacion_empirica.md`](notes/verificacion_empirica.md)) ejecutó `simulation/monte_carlo.py` con los fixtures `_make_snapshot()` y `_make_candidate()` de `simulation/tests/test_monte_carlo.py`. Con 500 iteraciones y seed=7 obtuvo:
 
 | Métrica | mean | std |
 |---|---|---|

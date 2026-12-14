@@ -295,12 +295,15 @@ class TestStochasticTopology:
         )
         assert result.closeness_centrality.n_samples == 300
         assert result.time_to_value_weeks.n_samples == 300
-        assert result.betweenness_delta.n_samples == 40
+        # every ceil(300/40) = 8th iteration → iterations 0, 8, …, 296
+        assert result.betweenness_delta.n_samples == 38
 
     def test_provenance_recorded(self) -> None:
         result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=50, seed=0)
-        assert result.engine_version == "2.0.0"
+        assert result.engine_version == "2.3.0"
         assert result.distance_alpha == pytest.approx(0.5)
+        assert result.layer_coefficients == {"help": 1.0, "pair": 2.0, "review": 1.0}
+        assert result.decay_tau_days is None  # test snapshots carry no decayed weights
 
     def test_isolated_candidate_has_zero_betweenness_delta(self) -> None:
         isolated = CandidateInsert(
@@ -320,3 +323,84 @@ class TestStochasticTopology:
         result = _engine.run(snapshot, candidate, n_iterations=4_000, seed=1)
         for presence in result.edge_presence.values():
             assert presence == pytest.approx(1 - math.exp(-1), abs=0.03)
+
+
+# ── ADR-010 metrics in the engine ─────────────────────────────────────────────
+
+_ADR010 = (
+    "constraint",
+    "effective_size",
+    "modularity_delta",
+    "current_flow_closeness",
+    "current_flow_betweenness_delta",
+)
+
+
+class TestAdr010Metrics:
+    def test_distributions_reported(self) -> None:
+        result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=200, seed=1)
+        for name in _ADR010:
+            dist = getattr(result, name)
+            assert dist is not None and dist.n_samples, name
+        assert result.constraint.n_samples == 200
+        assert result.current_flow_betweenness_delta.n_samples == result.betweenness_delta.n_samples
+        assert 0.0 < result.constraint.mean <= 1.0
+        assert result.effective_size.mean > 0
+
+    def test_no_coordination_data_means_no_congruence(self) -> None:
+        result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=50, seed=1)
+        assert result.congruence_coverage is None
+        assert result.team_congruence is None and result.n_coordination_gaps is None
+
+    def test_isolated_candidate(self) -> None:
+        isolated = CandidateInsert(id="iso", name="Iso", skills=["cobol"], team_id="platform")
+        result = _engine.run(_make_snapshot(), isolated, n_iterations=50, seed=0)
+        assert result.constraint.mean == 1.0
+        assert result.effective_size.mean == 0.0
+        assert result.modularity_delta.mean == 0.0
+        assert result.current_flow_closeness.mean == 0.0
+        assert result.current_flow_betweenness_delta.mean == 0.0
+
+    def test_congruence_coverage(self) -> None:
+        from apps.api.models.graph_models import RequiredCoordination
+
+        snapshot = _make_snapshot(n_engineers=6, edge_density=0.0, seed=2)
+        snapshot = snapshot.model_copy(
+            update={
+                "required_coordination": [
+                    RequiredCoordination(
+                        source_id=a, target_id=b, strength=1.0, via_files=True, via_tickets=False
+                    )
+                    for a, b in [("eng_000", "eng_001"), ("eng_002", "eng_003")]
+                ]
+            }
+        )
+        everyone = sorted({s for n in snapshot.nodes for s in n.skills})
+        cand = CandidateInsert(id="c", name="C", skills=everyone, team_id="platform")
+        result = _engine.run(snapshot, cand, n_iterations=300, seed=0)
+        assert result.team_congruence == 0.0  # no ties at all
+        assert result.n_coordination_gaps == 2
+        # the candidate is tied to everybody with P(Poisson(λ ≥ 1) > 0) each
+        assert 0.3 < result.congruence_coverage.mean <= 1.0
+
+    def test_bridge_candidate_lowers_modularity_more(self) -> None:
+        """Two skill-separated cliques: a candidate with both skill sets bridges."""
+        nodes, edges = [], []
+        for side, skill in (("a", "go"), ("b", "react")):
+            ids = [f"{side}{i}" for i in range(4)]
+            nodes += [
+                EngineerNode(id=i, name=i, skills=[skill], seniority="mid", team="t") for i in ids
+            ]
+            edges += [
+                GraphEdge(source_id=u, target_id=v, relationship="REVIEWS_PR_OF", weight=5.0)
+                for j, u in enumerate(ids)
+                for v in ids[j + 1 :]
+            ]
+        snap = GraphSnapshot(team_id="t", snapshot_id="s", nodes=nodes, edges=edges)
+        bridge = CandidateInsert(id="x", name="x", skills=["go", "react"], team_id="t")
+        inside = CandidateInsert(id="y", name="y", skills=["go"], team_id="t")
+        cmp = _engine.compare(snap, [bridge, inside], n_iterations=200, seed=0)
+        by_id = {r.candidate_id: r for r in cmp.results}
+        assert by_id["x"].modularity_delta.mean < by_id["y"].modularity_delta.mean
+        assert by_id["x"].constraint.mean < by_id["y"].constraint.mean
+        assert cmp.prob_best["modularity_delta"]["x"] > 0.9

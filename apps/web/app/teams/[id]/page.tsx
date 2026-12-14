@@ -11,6 +11,7 @@ import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
 import { GraphLoader } from "./GraphLoader"
 import type { CentralityScore, GraphSnapshot } from "@/lib/api/types"
+import { serverFetch } from "@/lib/api/http-server"
 
 interface PageProps {
   params: { id: string }
@@ -21,7 +22,7 @@ const API = process.env.API_URL ?? "http://localhost:8000"
 
 async function fetchSnapshot(teamId: string): Promise<GraphSnapshot | null> {
   try {
-    const res = await fetch(`${API}/graph/teams/${teamId}`, { cache: "no-store" })
+    const res = await serverFetch(`${API}/graph/teams/${teamId}`, { cache: "no-store" })
     if (!res.ok) return null
     return res.json()
   } catch {
@@ -31,7 +32,7 @@ async function fetchSnapshot(teamId: string): Promise<GraphSnapshot | null> {
 
 async function fetchCentrality(teamId: string): Promise<CentralityScore[]> {
   try {
-    const res = await fetch(`${API}/graph/metrics/${teamId}`, {
+    const res = await serverFetch(`${API}/graph/metrics/${teamId}`, {
       next: { revalidate: 300 },
     })
     if (!res.ok) return []

@@ -3,8 +3,11 @@
 Responsibilities:
   - Fetch a frozen GraphSnapshot from Neo4j via GraphService
   - Run the CPU-bound SimulationEngine in a thread pool (asyncio.to_thread)
-  - Cache results in Redis (TTL = 24 h) keyed by result_id
+  - Cache results in Redis (TTL = 24 h) keyed by tenant and result_id
   - Return cached results by result_id for GET /simulation/results/{id}
+
+A service instance is bound to one tenant (ADR-005): it reads only that tenant's
+teams and only that tenant's cached results.
 """
 
 from __future__ import annotations
@@ -19,20 +22,22 @@ from neo4j import AsyncDriver
 from apps.api.core.config import settings
 from apps.api.core.metrics import SIM_DURATION
 from apps.api.models.graph_models import CandidateInsert
-from apps.api.services.graph_service import GraphService
-from simulation.models import SimulationResult
+from apps.api.services.graph_service import GraphService, TeamNotFoundError, multiplex_config
+from apps.api.services.socio_technical_service import attach_required_coordination
+from simulation.models import ComparisonResult, SimulationResult
 from simulation.monte_carlo import SimulationEngine
 
 logger = logging.getLogger(__name__)
 
-_engine = SimulationEngine()
+_engine = SimulationEngine(multiplex_config())
 
 
 class SimulationService:
     """Async façade over the synchronous SimulationEngine."""
 
-    def __init__(self, driver: AsyncDriver) -> None:
-        self._graph = GraphService(driver)
+    def __init__(self, driver: AsyncDriver, org_id: str) -> None:
+        self._graph = GraphService(driver, org_id)
+        self._org_id = org_id
 
     async def run(
         self,
@@ -41,26 +46,61 @@ class SimulationService:
         n_iterations: int = 1_000,
         seed: int = 42,
         progress_callback: Callable[[float, int], None] | None = None,
+        mcse_tolerance: float | None = None,
     ) -> SimulationResult:
         """Run simulation; cache result in Redis; return SimulationResult."""
         snapshot = await self._graph.get_team_graph(team_id)
+        if not snapshot.nodes:
+            raise TeamNotFoundError(team_id)
+        snapshot = await attach_required_coordination(self._graph, snapshot)
 
         with SIM_DURATION.labels(team_id=team_id).time():
             result: SimulationResult = await asyncio.to_thread(
                 _engine.run,
                 snapshot,
                 candidate,
-                n_iterations,
-                seed,
-                progress_callback,
+                n_iterations=n_iterations,
+                seed=seed,
+                progress_callback=progress_callback,
+                mcse_tolerance=mcse_tolerance,
             )
 
-        await _cache_result(result)
+        await _cache_result(self._org_id, result)
         return result
+
+    async def compare(
+        self,
+        team_id: str,
+        candidates: list[CandidateInsert],
+        n_iterations: int = 1_000,
+        seed: int = 42,
+    ) -> ComparisonResult:
+        """Paired simulation of several candidates (common random numbers, ADR-007).
+
+        Each candidate's marginal result is cached like a single run, so it can be
+        fetched or shared by result_id.
+        """
+        snapshot = await self._graph.get_team_graph(team_id)
+        if not snapshot.nodes:
+            raise TeamNotFoundError(team_id)
+        snapshot = await attach_required_coordination(self._graph, snapshot)
+
+        with SIM_DURATION.labels(team_id=team_id).time():
+            comparison: ComparisonResult = await asyncio.to_thread(
+                _engine.compare,
+                snapshot,
+                candidates,
+                n_iterations=n_iterations,
+                seed=seed,
+            )
+
+        for result in comparison.results:
+            await _cache_result(self._org_id, result)
+        return comparison
 
     async def get_result(self, result_id: str) -> SimulationResult | None:
         """Retrieve a previously cached SimulationResult by result_id."""
-        return await _load_result(result_id)
+        return await _load_result(self._org_id, result_id)
 
 
 # ── Redis caching helpers ─────────────────────────────────────────────────────
@@ -81,13 +121,17 @@ async def _get_redis():  # type: ignore[return]
         return None
 
 
-async def _cache_result(result: SimulationResult) -> None:
+def result_key(org_id: str, result_id: str) -> str:
+    return f"stas:sim:{org_id}:{result_id}"
+
+
+async def _cache_result(org_id: str, result: SimulationResult) -> None:
     client = await _get_redis()
     if client is None:
         return
     try:
         await client.setex(
-            f"stas:sim:{result.result_id}",
+            result_key(org_id, result.result_id),
             _CACHE_TTL,
             result.model_dump_json(),
         )
@@ -97,12 +141,12 @@ async def _cache_result(result: SimulationResult) -> None:
         await client.aclose()
 
 
-async def _load_result(result_id: str) -> SimulationResult | None:
+async def _load_result(org_id: str, result_id: str) -> SimulationResult | None:
     client = await _get_redis()
     if client is None:
         return None
     try:
-        raw = await client.get(f"stas:sim:{result_id}")
+        raw = await client.get(result_key(org_id, result_id))
         if raw is None:
             return None
         return SimulationResult.model_validate(json.loads(raw))

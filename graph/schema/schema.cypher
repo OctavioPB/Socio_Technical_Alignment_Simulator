@@ -16,6 +16,13 @@ FOR (s:GraphSnapshot) REQUIRE s.id IS UNIQUE;
 CREATE INDEX engineer_team_idx IF NOT EXISTS
 FOR (e:Engineer) ON (e.team);
 
+// Tenant + team — every API query is scoped by org_id (ADR-005, migration 002)
+CREATE INDEX engineer_org_team_idx IF NOT EXISTS
+FOR (e:Engineer) ON (e.org_id, e.team);
+
+CREATE INDEX candidate_org_idx IF NOT EXISTS
+FOR (c:Candidate) ON (c.org_id);
+
 // Seniority — simulation stratification
 CREATE INDEX engineer_seniority_idx IF NOT EXISTS
 FOR (e:Engineer) ON (e.seniority);

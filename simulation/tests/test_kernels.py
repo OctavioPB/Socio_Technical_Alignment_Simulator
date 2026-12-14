@@ -99,3 +99,71 @@ class TestKernelsMatchReference:
         dist[2, 3] = dist[3, 2] = 1.0
         assert k.closeness_wf(k.shortest_paths(dist, source=0), 0) == pytest.approx(1 / 3)
         assert k.betweenness_raw(dist) == pytest.approx([0.0, 0.0, 0.0, 0.0])
+
+
+# ── ADR-010: brokerage and current-flow kernels ───────────────────────────────
+
+from simulation import brokerage as brk  # noqa: E402
+
+
+def _strength_graph(n: int, p: float, seed: int) -> tuple[nx.Graph, np.ndarray]:
+    """Random graph (often disconnected) with strengths in (0, 1], and its matrix."""
+    rng = np.random.default_rng(seed)
+    G = nx.gnp_random_graph(n, p, seed=seed)
+    for u, v in G.edges:
+        G[u][v]["w"] = float(rng.integers(1, 6)) / 5.0
+    return G, nx.to_numpy_array(G, nodelist=range(n), weight="w")
+
+
+strength_params = st.tuples(
+    st.integers(min_value=2, max_value=25),
+    st.floats(min_value=0.05, max_value=0.6),
+    st.integers(min_value=0, max_value=10_000),
+)
+
+
+class TestAdr010KernelsMatchReference:
+    @given(params=strength_params)
+    @h_settings(max_examples=40, deadline=None)
+    def test_constraint_and_effective_size(self, params: tuple[int, float, int]) -> None:
+        G, w = _strength_graph(*params)
+        for v in G:
+            constraint, eff = k.ego_brokerage(w, v)
+            assert constraint == pytest.approx(brk.burt_constraint(G, v, "w"))
+            assert eff == pytest.approx(brk.effective_size(G, v, "w"))
+
+    @given(params=strength_params)
+    @h_settings(max_examples=40, deadline=None)
+    def test_modularity_and_delta(self, params: tuple[int, float, int]) -> None:
+        G, w = _strength_graph(*params)
+        v = G.number_of_nodes() - 1
+        team = G.copy()
+        team.remove_node(v)
+        part = brk.freeze_partition(team, "w")
+        labels = np.array([part[i] for i in range(v)])
+        q = k.modularity(w[:v, :v], labels)
+        assert q == pytest.approx(brk.modularity(team, part, "w"))
+        assert k.modularity_delta(w, labels, q) == pytest.approx(
+            brk.modularity_delta(G, v, part, "w"), abs=1e-12
+        )
+
+    @given(params=strength_params)
+    @h_settings(max_examples=40, deadline=None)
+    def test_current_flow(self, params: tuple[int, float, int]) -> None:
+        G, w = _strength_graph(*params)
+        n = G.number_of_nodes()
+        blocks = k.laplacian_blocks(w)
+        for v in G:
+            assert k.current_flow_closeness(blocks, v, n) == pytest.approx(
+                brk.current_flow_closeness(G, v, "w")
+            )
+        ref = brk.current_flow_betweenness(G, "w")
+        assert k.current_flow_betweenness(w, blocks) == pytest.approx([ref[i] for i in range(n)])
+
+    def test_connected_shortcut_equals_component_search(self) -> None:
+        G, w = _strength_graph(20, 0.5, seed=3)
+        assert nx.is_connected(G)
+        fast = k.laplacian_blocks(w, connected=True)
+        slow = k.laplacian_blocks(w)
+        assert len(fast) == len(slow) == 1
+        np.testing.assert_allclose(fast[0][1], slow[0][1], atol=1e-10)

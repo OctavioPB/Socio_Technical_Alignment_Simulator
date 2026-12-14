@@ -1,91 +1,45 @@
-"""Slack thread consumer — writes RESOLVES_DOUBT_FOR edges to Neo4j.
+"""Slack thread consumer — appends events to the log, updates RESOLVES_DOUBT_FOR (ADR-008).
 
-Only processes events where resolved=True.
-Idempotency via ProcessedEvent node keyed on event_id.
+The mapping from Avro record to interaction lives in
+``pipelines.kafka.interactions`` and is shared with replay, so live consumption
+and a replay from offset 0 apply identical logic.  Idempotency is a property of
+the log: an event id is applied at most once.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from neo4j import AsyncDriver
 
 from pipelines.kafka import topics
 from pipelines.kafka.consumers.base import BaseTelemetryConsumer
+from pipelines.kafka.interactions import interaction_from_record, record_interaction
 from pipelines.kafka.serialization import SLACK_THREAD_SCHEMA
+
+if TYPE_CHECKING:
+    from pipelines.kafka.registry import RegistrySerde
 
 logger = logging.getLogger(__name__)
 
 
 class SlackThreadConsumer(BaseTelemetryConsumer):
-    def __init__(self, bootstrap_servers: str, driver: AsyncDriver) -> None:
+    def __init__(
+        self, bootstrap_servers: str, driver: AsyncDriver, serde: RegistrySerde | None = None
+    ) -> None:
         super().__init__(
             topic=topics.SLACK_THREAD_RESOLVED,
             group_id=topics.GROUP_SLACK_THREAD,
             bootstrap_servers=bootstrap_servers,
             driver=driver,
             avro_schema=SLACK_THREAD_SCHEMA,
+            serde=serde,
         )
 
     async def process(self, record: dict) -> bool:
-        event_id: str = record["event_id"]
-        helper_id: str = record["helper_id"]
-        asker_id: str = record["asker_id"]
-        resolved: bool = record["resolved"]
-        ts_ms: int = record["timestamp"]
-
-        # Only unresolved threads don't contribute to knowledge flow
-        if not resolved:
-            logger.debug("Skipping unresolved thread event_id=%s", event_id)
+        interaction = interaction_from_record(topics.SLACK_THREAD_RESOLVED, record)
+        if interaction is None:
+            logger.debug("Skipping non-interaction event_id=%s", record.get("event_id"))
             return False
-
-        async with self.driver.session() as session:
-            result = await session.run(
-                """
-                MERGE (ev:ProcessedEvent {id: $event_id})
-                ON CREATE SET
-                    ev.source     = 'slack',
-                    ev.topic      = $topic,
-                    ev.is_new     = true,
-                    ev.created_at = datetime()
-                RETURN ev.is_new AS is_new
-                """,
-                {"event_id": event_id, "topic": self.topic},
-            )
-            row = await result.single()
-            if not row or not row["is_new"]:
-                return False
-
-            upsert = await session.run(
-                """
-                MATCH (helper:Engineer {id: $helper_id})
-                MATCH (asker:Engineer  {id: $asker_id})
-                MERGE (helper)-[r:RESOLVES_DOUBT_FOR]->(asker)
-                ON CREATE SET
-                    r.weight         = 1,
-                    r.first_event_at = datetime({epochMillis: $ts_ms}),
-                    r.last_event_at  = datetime({epochMillis: $ts_ms})
-                ON MATCH SET
-                    r.weight        = r.weight + 1,
-                    r.last_event_at = datetime({epochMillis: $ts_ms})
-                RETURN r.weight AS weight
-                """,
-                {"helper_id": helper_id, "asker_id": asker_id, "ts_ms": ts_ms},
-            )
-            edge_row = await upsert.single()
-            if edge_row is None:
-                logger.warning(
-                    "Engineers not found: helper=%s asker=%s — event_id=%s",
-                    helper_id,
-                    asker_id,
-                    event_id,
-                )
-                return False
-
-            logger.debug(
-                "RESOLVES_DOUBT_FOR weight=%s helper=%s asker=%s",
-                edge_row["weight"],
-                helper_id,
-                asker_id,
-            )
-            return True
+        return await record_interaction(self.driver, interaction)

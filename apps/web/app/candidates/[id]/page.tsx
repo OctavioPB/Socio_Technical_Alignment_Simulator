@@ -12,6 +12,7 @@ import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
 import type { CandidateProfile } from "@/lib/api/types"
+import { serverFetch } from "@/lib/api/http-server"
 
 interface PageProps {
   params: { id: string }
@@ -21,7 +22,7 @@ const API = process.env.API_URL ?? "http://localhost:8000"
 
 async function fetchCandidate(id: string): Promise<CandidateProfile | null> {
   try {
-    const res = await fetch(`${API}/candidates/${id}`, { cache: "no-store" })
+    const res = await serverFetch(`${API}/candidates/${id}`, { cache: "no-store" })
     if (!res.ok) return null
     return res.json() as Promise<CandidateProfile>
   } catch {

@@ -30,6 +30,7 @@ class PrReviewEvent(BaseModel):
     repo: str
     pr_number: int
     timestamp: datetime = Field(default_factory=_now_utc)
+    files_changed: list[str] = Field(default_factory=list)  # v2 (ADR-008)
 
 
 class SlackThreadEvent(BaseModel):
@@ -59,4 +60,18 @@ class JiraBlockEvent(BaseModel):
     blocked_id: str
     issue_key: str
     duration_hours: float
+    timestamp: datetime = Field(default_factory=_now_utc)
+
+
+class PushEvent(BaseModel):
+    """One commit pushed to a repository (ADR-008).
+
+    Stored as a :Contribution node (author → files), not a collaboration edge.
+    """
+
+    event_id: str
+    author_id: str
+    repo: str
+    commit_sha: str
+    files_changed: list[str] = Field(default_factory=list)
     timestamp: datetime = Field(default_factory=_now_utc)

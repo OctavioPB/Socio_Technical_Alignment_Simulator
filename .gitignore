@@ -47,3 +47,7 @@ planning/
 *.tsbuildinfo
 test-results/
 playwright-report/
+
+# ─── Generated reports / tool caches ────────────────────────────────────────
+.hypothesis/
+validation-reports/

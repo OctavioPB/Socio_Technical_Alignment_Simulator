@@ -1,7 +1,7 @@
 # ADR-019 — Predictive Validation Program: Backtesting, Shadow Mode and Calibration
 
 **Date:** 2026-12-12  
-**Status:** Proposed  
+**Status:** Accepted (implemented: backtest, calibration report, release gate; shadow mode and causal check open)  
 **Deciders:** Engineering Lead, Data Science Lead, Product Lead  
 **Workstream:** WS3/WS6 — Metrics and Compliance (long-running)  
 **Depends on:** ADR-008 (temporal data, hire cohort), ADR-014 (run manifests)
@@ -76,7 +76,95 @@ data from ADR-008:
 
 ## Acceptance Criteria
 
-- [ ] Backtest harness runs on seed data with an injected known effect and recovers it.
-- [ ] Leakage check fails a deliberately leaky fold (test).
-- [ ] First validation report (even with a small n) attached to the model card, with
-      confidence intervals and an explicit power statement.
+- [x] Backtest harness runs on seed data with an injected known effect and recovers it.
+      `TestRecoversInjectedEffect` (effect recovered) and `TestNullWorld` (nothing found when
+      nothing was planted).
+- [x] Leakage check fails a deliberately leaky fold (test). `TestLeakage` covers six kinds of
+      leak, plus `run_backtest` refusing a leaky fold.
+- [x] First validation report (even with a small n) attached to the model card, with
+      confidence intervals and an explicit power statement:
+      [model-card.md](../model-card.md) and
+      [validation/synthetic-effect2.5-20261213.md](../validation/synthetic-effect2.5-20261213.md).
+      It is synthetic and labelled so; no real hires yet.
+
+## Implementation Notes
+
+1. **Package.** `validation/`:
+   - `stats.py`: metrics implemented with NumPy and SciPy only, no new dependency. AUC, AP,
+     Brier, correlations with Fisher-z CIs, power, bootstrap, isotonic (PAV), ICC(2,1),
+     closed-form LOO R² and ΔR², Kaplan–Meier, and a one-covariate Breslow Cox model.
+   - `backtest.py`: `Fold`, the leakage check and `run_backtest`.
+   - `synthetic.py`: seed data with a known effect.
+   - `data.py`: folds from Neo4j.
+   - `report.py`: JSON and Markdown output.
+   - `gate.py`: release gate.
+   - `baseline.py`: synthetic baseline.
+   - `run.py`: CLI.
+2. **Leakage is checked, not assumed.** `check_leakage` runs on every fold before any
+   prediction. Any of the following fails the run:
+   - snapshot `as_of ≥ t₀`, or `known_at > t₀`;
+   - an edge whose `last_ts` is missing or ≥ t₀;
+   - the hire present in the snapshot;
+   - a candidate-id collision.
+
+   The same checks apply to the retest snapshot. To make edge dating possible, the loader
+   always uses a 365-day window, so undated `baseline_count` ties are excluded (ADR-008).
+3. **Business time, optionally system time.** The as-of snapshot uses event time.
+   `known_at = t₀` is optional (`system_time=True`). Most history reaches STAS by backfill
+   after t₀, and filtering on recording time would leave the snapshot empty. The leakage
+   guarantee is about *when things happened*, which business time controls. System time is
+   for auditing what a past prediction actually saw.
+4. **Team-only baseline.** Under a null world, raw predicted-vs-observed closeness correlated
+   at about 0.28, because team size and density drive both. The report therefore leads with
+   **out-of-sample (LOO) ΔR²** over a team-only predictor: the team's mean closeness at t₀.
+   In-sample ΔR² is ≥ 0 by construction and was rejected.
+5. **Ramp-up definition.** A hire has ramped up at the first milestone (30/60/90 d) where
+   observed closeness reaches the team's median closeness at t₀; hires that never do are
+   censored. A fixed threshold (0.5) produced almost no events.
+6. **Survival model.** Cox on predicted closeness is fitted only for n ≥ 50; below that the
+   report shows Kaplan–Meier and keeps the `2/C_C` heuristic. A random survival forest was
+   not built: it is not justified at these sample sizes.
+7. **τ selection.** `data.load_folds` runs `simulation.multiplex.tau_backtest` per fold and
+   reports `tau_selection` (mean AUC by τ, best τ). This closes ADR-009's open item for a
+   τ backtest report. τ is reported, not changed automatically.
+8. **Release gate.** `validation/baselines/synthetic.json` holds the synthetic gate run:
+   60 hires, effect 2.5, 100 iterations, 200 bootstrap samples, seed 0. The baseline omits
+   `created_at`. `TestGate` fails CI if the current engine is more than 0.02 worse on any
+   gated metric. Regenerate it only deliberately (`python -m validation.baseline`), in the
+   same PR as the engine change that justifies it.
+9. **Operations.**
+   - DAG `stas_validation` runs monthly (1st, 05:00 UTC) via BashOperator. It mounts
+     `simulation/`, `validation/` and `apps/` read-only at `/opt/airflow/stas`, does not retry,
+     and has been verified in the `apache/airflow:2.8.0-python3.11` image.
+   - Each run writes `<org>-YYYYMMDD.{json,md}` and a `:ValidationReport` node.
+   - `GET /admin/validation/latest` (admin) returns the tenant's latest report. Another
+     tenant's report is a 404.
+10. **Manifest.** ADR-014 is not implemented, so each report embeds a lightweight manifest:
+    - engine and validation versions;
+    - the multiplex config (coefficients, τ);
+    - iterations, seed and bootstrap settings;
+    - the ramp definition, data source and creation time.
+
+## Findings from the first (synthetic) report
+
+These are defects found in the engine's outputs, recorded here so they are not lost:
+
+- **Interval coverage.** The p5–p95 band covers 0.65 / 0.80 / 0.50 of observed closeness at
+  30 / 60 / 90 days, against 0.90 nominal. The Monte Carlo interval represents count noise,
+  not uncertainty about which ties form. Follow-up: ADR-012 (learned edge predictor).
+- **Calibration.** The slope at day 90 is 1.50, so the engine compresses differences between
+  candidates. The isotonic map is reported but not applied.
+- **TTV.** The `2/C_C` heuristic does not correlate with observed ramp-up days
+  (ρ = −0.06, n = 21 ramped hires). Predicted closeness does work as a Cox covariate.
+
+## Open Items
+
+- Shadow mode (§3). Hiding scores from deciders is an oversight control and belongs to ADR-017.
+- Causal difference-in-differences check (§6), once several hires per team exist.
+- Observed change in team silo and brokerage after a hire: the cohort records closeness only.
+- Apply the isotonic map and the Cox TTV model in the engine once fitted on real hires. A
+  synthetic fit must never be shipped.
+- Multilevel pooling across teams and organisations, needed to approach n ≈ 194.
+- Replace the embedded manifest with ADR-014 run manifests.
+- Per-fold frozen hyperparameters: today τ and the coefficients are global config, so they
+  are frozen by construction.

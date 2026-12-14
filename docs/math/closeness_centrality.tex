@@ -15,7 +15,7 @@
   and Confidence Interval Construction
 }
 \author{Socio-Technical Alignment Simulator}
-\date{Sprint 4 --- May 2026; revised December 2026 (ADR-006, engine 2.0.0)}
+\date{Sprint 4 --- May 2026; revised December 2026 (ADR-006/007/009, engine 2.2.0)}
 
 \newtheorem{definition}{Definition}
 \newtheorem{proposition}{Proposition}
@@ -38,9 +38,56 @@ Let $G = (V, E, w)$ be a weighted, undirected knowledge graph where:
         collaboration events (PR reviews, Slack threads, Jira blockers,
         pair-programming sessions).
   \item $w : E \to \mathbb{R}_{>0}$ is the collaboration \emph{strength}: the
-        count of collaboration events between two engineers (summed over
-        relationship types until ADR-009 separates them into layers).
+        affinity weight of Section~\ref{sec:multiplex} (time-decayed event
+        counts, combined over the affinity layers).
 \end{itemize}
+
+\subsection{Multiplex Layers and Decay (ADR-009)}
+\label{sec:multiplex}
+
+Collaboration is recorded on four layers $\ell \in \{\textit{review},
+\textit{help}, \textit{pair}, \textit{dependency}\}$ (REVIEWS\_PR\_OF,
+RESOLVES\_DOUBT\_FOR, PAIR\_PROGRAMS\_WITH, BLOCKS\_TICKET\_OF).  The strength
+of a pair on layer $\ell$ at reference time $t$ is its decayed event count
+\[
+  s^{\ell}_{ij}(t) = \sum_{e \in \mathcal{E}^{\ell}_{ij},\; t_e \le t}
+      \exp\!\left(-\frac{t - t_e}{\tau_\ell}\right),
+\]
+summed over both directions, with $\tau_\ell = 90$ days by default
+($\tau_\ell = \infty$ recovers the plain count).  For a steady rate of $\lambda$
+events per day, $s \to \lambda \tau$: a decayed strength is an \emph{effective
+count} over a window of about $\tau$ days, which is the quantity the
+Gamma--Poisson model of Section~\ref{sec:gamma} samples.  An edge whose events are
+all $k\tau$ old weighs $e^{-k}$ of a fresh one.
+
+The path and clustering metrics use the \emph{affinity} graph
+\[
+  w_{ij} = \sum_{\ell \in \{\textit{review}, \textit{help}, \textit{pair}\}}
+      c_\ell \, s^{\ell}_{ij},
+  \qquad c = (1, 1, 2),
+\]
+and an edge with $w_{ij} = 0$ is absent.  The dependency layer is excluded: being
+blocked by someone is a coordination requirement, not a tie, and merging layers
+changes node rankings (De Domenico et al.).  $\tau$ and $c$ are hypotheses,
+recorded with every result and tuned by backtest (ADR-019): for each $\tau$, the
+decayed strength at a cutoff ranks pairs by whether they interact in the next
+quarter, scored by ROC AUC.
+
+Pre-event-log history (a \emph{baseline} count without individual timestamps) is
+placed at its last known event; synthetic seed data does not decay.
+
+\paragraph{Versatility (diagnostic).}  With $N$ engineers and $L$ non-empty
+layers, the supra-adjacency matrix has the layer adjacency matrices $A^{\ell}$ on
+its diagonal blocks and $\omega I_N$ off the diagonal, with $\omega$ the mean
+intra-layer weight (so a common rescaling of all weights changes nothing).
+Versatility is the PageRank ($d = 0.85$) of this matrix summed over each node's
+$L$ replicas, and is compared with PageRank of $\sum_\ell A^{\ell}$.
+
+\paragraph{Temporal reachability (diagnostic).}  Treating each logged affinity
+interaction as a contact $(i, j, t)$ usable in both directions, the earliest
+arrival time from a source over time-respecting (non-decreasing) paths is
+computed by one pass over the contacts in time order, chaining contacts that
+share an instant (Holme and Saram\"aki).
 
 Candidate insertion extends $G$ to $G' = (V \cup \{v_c\}, E', w')$, where
 $v_c$ is the candidate node and $E'$ contains the original edges plus
@@ -73,10 +120,13 @@ exponent $\alpha \geq 0$:
   \item $\alpha = 1$: Dijkstra on inverse strength.
   \item Default $\alpha = 0.5$: a compromise between the number of hops and
         tie strength.
-  \item $w_{\text{ref}}$ is the largest base strength of the run (team and
-        candidate edges), fixed across Monte Carlo iterations so that every
-        iteration shares one length scale.  Sampled strengths above
-        $w_{\text{ref}}$ saturate at length 1.
+  \item $w_{\text{ref}}$ is the largest \emph{observed team} edge count
+        (1 if the team has no edges), fixed across Monte Carlo iterations so
+        that every iteration shares one length scale.  Since engine 2.1.0 the
+        candidate's projected edges do not enter $w_{\text{ref}}$, so a
+        candidate's result does not depend on which other candidates are
+        simulated alongside it (Section~\ref{sec:paired}).  Sampled strengths
+        above $w_{\text{ref}}$ saturate at length 1.
 \end{itemize}
 
 \begin{proposition}[Lengths are at least one]
@@ -224,8 +274,8 @@ plug-in estimate of engine 1.x was biased low.
 
 \subsection{Stochastic Edge Model}
 
-Real collaboration counts fluctuate between observation windows.  In
-iteration $k$ every edge count is drawn independently as
+Real collaboration counts fluctuate between observation windows.  In the
+plain Poisson model, iteration $k$ draws every edge count independently as
 \[
   w^{(k)}(e) \sim \text{Poisson}\!\left(\lambda = w(e)\right),
 \]
@@ -236,65 +286,164 @@ same topology and every reported interval had zero width.  Allowing edges to
 vanish (probability $e^{-w(e)}$) lets weak ties drop out, which is the main
 source of genuine variation for the candidate's few, weak projected edges.
 
-The Poisson model treats the observed count as the true rate; a
-Gamma--Poisson model of the rate itself is specified in ADR-007.
+The Poisson model treats the observed count as the true rate.  That is
+overconfident: one window of observation is a noisy estimate of an edge's
+long-run rate.
+
+\subsection{Gamma--Poisson Team Edges (ADR-007)}
+\label{sec:gamma}
+
+Let $y_e$ be the observed count of team edge $e$ over one window, and model
+\[
+  y_e \mid \lambda_e \sim \text{Poisson}(\lambda_e), \qquad
+  \lambda_e \sim \text{Gamma}(a, b) \ \text{(shape--rate)}.
+\]
+The marginal of $y_e$ is negative binomial with mean $\mu = a/b$ and variance
+$\mu + \mu^2/a$.  The hyperparameters are fitted per run by empirical Bayes,
+using the method of moments on the team's observed counts (sample mean
+$\bar{y}$, sample variance $v$ with ddof $=1$):
+\[
+  \hat{a} = \frac{\bar{y}^{\,2}}{v - \bar{y}}, \qquad
+  \hat{b} = \frac{\hat{a}}{\bar{y}}.
+\]
+The fit is used only when there are at least 5 team edges and the counts are
+overdispersed ($v > \bar{y}$); otherwise the data give no evidence of rate
+heterogeneity and the engine falls back to plain Poisson.  The model used is
+reported as \texttt{rate\_model}, the fitted prior as \texttt{rate\_prior}
+(with the dispersion index $v/\bar{y}$).
+
+Each iteration then draws from the posterior predictive of every team edge:
+\[
+  \lambda_e^{(k)} \sim \text{Gamma}(\hat{a} + y_e,\ \hat{b} + 1), \qquad
+  w^{(k)}(e) \sim \text{Poisson}\big(\lambda_e^{(k)}\big).
+\]
+Two effects follow, and both are intended:
+\begin{itemize}
+  \item \textbf{Overdispersion per edge.}  The predictive variance of
+        $w^{(k)}(e)$ exceeds its mean, so an edge's strength varies more than
+        under plain Poisson.
+  \item \textbf{Shrinkage.}  The posterior mean
+        $(\hat{a} + y_e)/(\hat{b} + 1)$ pulls each edge toward the team mean.
+        Very strong ties are weakened and weak ties are strengthened, so team
+        distances, and hence the candidate's metrics, change slightly in mean,
+        not only in spread.
+\end{itemize}
+Candidate edges stay Poisson with the projected rate: there are no
+observations of the candidate to update a prior with.
 
 \subsection{Algorithm}
 
 \begin{algorithm}
-\caption{STAS Monte Carlo Simulation (engine 2.0.0)}
+\caption{STAS Monte Carlo Simulation (engine 2.2.0), candidates $v_1..v_J$}
 \begin{algorithmic}[1]
-\Require Snapshot $G=(V,E,w)$, candidate $v_c$, $N$ iterations, seed $s$,
-         exponent $\alpha$, betweenness sample size $K$
-\Ensure SimulationResult with distributions for all metrics
-\State Order nodes and edges canonically; append $v_c$ and its projected edges
-\State $w_{\text{ref}} \leftarrow \max_e w(e)$
+\Require Snapshot $G=(V,E,w)$, candidates $v_1, \ldots, v_J$, $N$ iterations,
+         seed $s$, exponent $\alpha$, betweenness sample size $K$,
+         optional tolerance $\tau$, minimum iterations $N_{\min}$
+\Ensure One SimulationResult per candidate, plus paired comparisons if $J \geq 2$
+\State Order nodes and edges canonically
+\State $w_{\text{ref}} \leftarrow \max_{e \in E} w(e)$ \Comment{team edges only}
+\State Fit $(\hat{a}, \hat{b})$ (Section~\ref{sec:gamma}) or fall back to Poisson
 \State $(g_1, \ldots, g_N) \leftarrow \text{SeedSequence}(s).\text{spawn}(N)$
-\State $\mathcal{K} \leftarrow$ $K$ evenly spaced iterations of $1..N$
+\State $q \leftarrow \lceil N / K \rceil$ \Comment{betweenness stride}
 \For{$k = 1$ to $N$}
-  \State Draw $w^{(k)}(e) \sim \text{Poisson}(w(e))$ with generator $g_k$
-         (team edges first, then candidate edges)
-  \State Drop edges with $w^{(k)}(e) = 0$; compute lengths $\ell$ (Eq.~\ref{eq:dist})
-         and $\hat{w}$
-  \State $\mathbf{cc}[k] \leftarrow C_C(v_c)$; \quad
-         $\mathbf{ttv}[k] \leftarrow \text{TTV}(\mathbf{cc}[k])$
-  \State $\mathbf{sr}[k] \leftarrow \bar{C}(G'^{(k)}) - \bar{C}(G^{(k)})$
-  \If{$k \in \mathcal{K}$}
-    \State append $\Delta B(G'^{(k)})$ to $\mathbf{bd}$
+  \State Draw team counts $w^{(k)}(e)$ with $g_k$ (Gamma--Poisson or Poisson)
+  \State Save the state $\sigma_k$ of $g_k$
+  \State Team-only lengths, $\bar{C}(G^{(k)})$, and, if $q \mid k-1$, team betweenness
+  \For{$j = 1$ to $J$}
+    \State Restore $g_k$ to $\sigma_k$ \Comment{common random numbers}
+    \State Draw $v_j$'s edge counts $\sim \text{Poisson}$; drop zeros; add $v_j$
+    \State $\mathbf{cc}_j[k] \leftarrow C_C(v_j)$; \quad
+           $\mathbf{ttv}_j[k] \leftarrow \text{TTV}(\mathbf{cc}_j[k])$
+    \State $\mathbf{sr}_j[k] \leftarrow \bar{C}(G_j'^{(k)}) - \bar{C}(G^{(k)})$
+    \If{$q \mid k-1$} append $\Delta B(G_j'^{(k)})$ to $\mathbf{bd}_j$ \EndIf
+  \EndFor
+  \If{$\tau$ set, $100 \mid k$, $k \geq N_{\min}$ and
+      $\max_j \text{MCSE}(\mathbf{cc}_j[1..k]) < \tau$}
+    \State \textbf{break} \Comment{adaptive stopping}
   \EndIf
 \EndFor
-\State \Return distributions of $\mathbf{cc}, \mathbf{sr}, \mathbf{ttv}$
-       ($N$ samples) and $\mathbf{bd}$ ($|\mathcal{K}|$ samples)
+\State \Return per-candidate distributions; paired differences; $P(\text{best})$
 \end{algorithmic}
 \end{algorithm}
 
 Exact betweenness costs $O(n^3)$ per evaluation in the dense kernel, so it is
-computed on $K = 100$ evenly spaced iterations by default; the sample size of
-every metric is reported as \texttt{n\_samples}.
+computed on every $q$-th iteration, $q = \lceil N/K \rceil$ with $K = 100$ by
+default, which gives $\lceil N/q \rceil \leq K$ samples (e.g.\ $N = 300$,
+$K = 40$: $q = 8$, 38 samples).
+A fixed stride, rather than $K$ evenly spaced positions over $1..N$, keeps the
+sampled set a prefix-closed function of $k$, so a run stopped early at $k$
+has exactly the betweenness samples of the first $k$ iterations of a full
+run.  The sample size of every metric is reported as \texttt{n\_samples}.
+
+The team-only quantities ($\bar{C}(G^{(k)})$ and team betweenness) are
+computed once per iteration and shared by all candidates.
+
+\subsection{Paired Comparison of Candidates}
+\label{sec:paired}
+
+Restoring the generator to $\sigma_k$ before each candidate gives every
+candidate the same team draw \emph{and} the same uniform stream for its own
+edges (common random numbers).  For a metric $X$ and candidates $A, B$ the
+engine reports the per-iteration difference
+$D^{(k)} = X_A^{(k)} - X_B^{(k)}$ as a full distribution, and
+\[
+  \widehat{P}(A \succ B) = \frac{1}{N}\sum_{k} \mathbb{1}\!\left[A \text{ beats } B
+  \text{ in iteration } k\right], \qquad
+  \widehat{P}(\text{tie}) = \frac{1}{N}\sum_{k} \mathbb{1}\!\left[D^{(k)} = 0\right],
+\]
+where ``beats'' is ``higher'' for closeness and ``lower'' for silo risk,
+betweenness delta and time-to-value.  With $J$ candidates,
+$\widehat{P}(\text{best})$ splits ties evenly, so it sums to 1 per metric.
+Because both arms share the team noise,
+$\operatorname{Var}(D) = \operatorname{Var}(X_A) + \operatorname{Var}(X_B)
+ - 2\operatorname{Cov}(X_A, X_B)$ is far smaller than for independent runs.
+Identical candidates give $D^{(k)} = 0$ exactly.  Each candidate's marginal
+result equals its stand-alone run with the same seed, because neither
+$w_{\text{ref}}$ nor the team draws depend on the other candidates.
 
 \subsection{Interval Construction}
 
 For a sample $\{x_1, \ldots, x_N\}$ the result reports two different things:
 \begin{itemize}
   \item \texttt{ci\_95}: the 95\% confidence interval of the \emph{mean},
-        $\bar{x} \pm 1.96\, s / \sqrt{N}$ --- a Monte Carlo error band that
-        shrinks as $N$ grows;
+        $\bar{x} \pm 1.96\,\text{MCSE}$ with
+        $\text{MCSE} = s/\sqrt{N}$ (reported as \texttt{mcse}) --- a Monte
+        Carlo error band that shrinks as $N$ grows;
   \item \texttt{percentiles} $p_5 \ldots p_{95}$: the spread of the simulated
-        \emph{outcome} itself, which does not shrink with $N$.
+        \emph{outcome} itself, which does not shrink with $N$.  The UI shows
+        $[p_5, p_{95}]$ as the outcome range;
+  \item \texttt{percentile\_mcse}: bootstrap standard errors of $p_5$ and
+        $p_{95}$ (200 resamples, fixed bootstrap seed 0 so that summaries stay
+        deterministic).
 \end{itemize}
-Here $s$ is the unbiased sample standard deviation ($\text{ddof}=1$).
+Here $s$ is the unbiased sample standard deviation ($\text{ddof}=1$).  The
+iterations are independent draws (one generator each), so the i.i.d.\ MCSE is
+appropriate; batch-means and block-bootstrap estimators are needed only for
+the temporal resampling of ADR-008.
+
+\paragraph{Adaptive stopping.}  If a tolerance $\tau$ is given
+(\texttt{mcse\_tolerance}), the engine checks every 100 iterations, never
+before $N_{\min} = 500$, and stops once the MCSE of mean closeness is below
+$\tau$ for every candidate.  The run used is then exactly the first $k$
+iterations of the full run.  \texttt{n\_iterations} reports $k$ and
+\texttt{n\_iterations\_requested} reports $N$.  Stopping is opt-in, because
+it targets the precision of the \emph{mean}: tail percentiles converge more
+slowly and keep a larger \texttt{percentile\_mcse}.
 
 \subsection{Determinism Guarantee}
 
 The simulation is reproducible for the same inputs
-$(G, v_c, N, s, \alpha, K)$ and engine version because:
+$(G, v_c, N, s, \alpha, K, \tau)$ and engine version because:
 \begin{enumerate}
   \item Nodes and edges are put in canonical (sorted) order, so the order in
         which Neo4j returns them is irrelevant.
   \item Iteration $k$ uses its own PCG64 generator spawned from
         \texttt{SeedSequence(s)}; team edges are drawn before candidate
-        edges, so the team perturbation of iteration $k$ does not depend on
-        the candidate (the basis for paired comparisons, ADR-007).
+        edges and the generator state is restored before each candidate, so
+        the team perturbation of iteration $k$ does not depend on the
+        candidate (Section~\ref{sec:paired}).
+  \item The bootstrap behind \texttt{percentile\_mcse} uses its own fixed
+        seed.
   \item No external I/O, OS entropy, or wall-clock time is used during the run.
 \end{enumerate}
 
@@ -307,18 +456,100 @@ $(G, v_c, N, s, \alpha, K)$ and engine version because:
 Operation & Complexity & Notes \\
 \midrule
 Canonical structure & $O(m \log m)$ & Once per run \\
-Poisson draws (per iter) & $O(m)$ & One vectorised call \\
+Rate draws (per iter) & $O(m)$ & Vectorised Gamma + Poisson \\
 Closeness, single-source Dijkstra (per iter) & $O(m + n \log n)$ & SciPy \\
 Weighted clustering (per iter) & $O(n^3)$ dense & Two dense matrix products \\
-Betweenness delta (per sampled iter) & $O(n^3)$ dense & Two evaluations, $K$ iterations \\
+Betweenness delta (per sampled iter) & $O(n^3)$ dense & Team once $+$ one per candidate \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 Measured on the reference fixture ($n = 50$, $40\%$ density, $N = 1{,}000$,
 $K = 100$): $\approx 1.3$ s in CPython 3.11 (engine 1.x: $5.4$ s for less
-work).  Above 150 nodes the betweenness delta falls back to NetworkX to avoid
+work).  A paired comparison of two candidates takes $\approx 2.2$ s, against
+$\approx 2.8$ s for two separate runs.  Above 150 nodes the betweenness delta falls back to NetworkX to avoid
 the $O(n^3)$ memory of the dense kernel.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Brokerage, Diffusion and Socio-Technical Metrics (ADR-010)}
+\label{sec:adr010}
+
+All quantities below are pure functions in \texttt{simulation/} (NetworkX
+references in \texttt{brokerage.py}, \texttt{robustness.py},
+\texttt{truck\_factor.py}, \texttt{congruence.py}; dense kernels in
+\texttt{kernels.py}, kept equal by \texttt{test\_kernels.py}).  Inside the Monte
+Carlo loop strengths are the saturated weights
+$\hat w_{ij} = \min(w_{ij}, w_{\mathrm{ref}})/w_{\mathrm{ref}} \in (0,1]$.
+
+\subsection{Structural Holes}
+With $p_{ij} = \hat w_{ij} / \sum_k \hat w_{ik}$ and
+$m_{ij} = \hat w_{ij} / \max_k \hat w_{ik}$, Burt's constraint and effective size
+of the candidate $v$ are
+\[
+  \mathcal{C}_v = \sum_{j \in N(v)} \Big(p_{vj} + \sum_{q} p_{vq}\, p_{qj}\Big)^2,
+  \qquad
+  \mathrm{ES}_v = \sum_{j \in N(v)} \Big(1 - \sum_{q} p_{vq}\, m_{jq}\Big).
+\]
+A star centre with $k$ leaves has $\mathcal{C} = 1/k$ and $\mathrm{ES} = k$.  An
+isolated candidate is assigned $\mathcal{C} = 1$, $\mathrm{ES} = 0$.
+
+\subsection{Modularity of a Frozen Partition}
+The team partition $P$ is computed once per snapshot (Louvain, seed 0, on the
+unperturbed base graph, nodes in canonical order) and never re-optimised.  In each
+iteration, with $2m$ the total strength (candidate included), $s$ the candidate's
+strength, $k_c$ its strength into community $c$ and $D_c$ the strength of $c$
+(team side, candidate ties included),
+\[
+  Q(v \to c) = Q(v \to \varnothing) + \frac{1}{2m}\Big(2k_c - \frac{2 s D_c}{2m}\Big),
+\]
+and the candidate joins $\arg\max_c Q$ (a single Louvain move; the singleton
+$\varnothing$ wins ties).  $\Delta Q = Q_{\text{with}} - Q_{\text{without}} < 0$
+means the candidate's ties cross groups.  On two disjoint $K_4$ a candidate tied to
+one node of each gives $\Delta Q = -29/392$; tied to two nodes of the same clique,
+$\Delta Q = -1/98$.
+
+\subsection{Current-Flow Centrality}
+Strength acts as a \emph{conductance}.  With $L^{+}$ the Laplacian
+pseudo-inverse of $v$'s component ($L^{+} = (L + J/n_C)^{-1} - J/n_C$), the
+effective resistance is $R(u,v) = L^{+}_{uu} + L^{+}_{vv} - 2L^{+}_{uv}$ and
+\[
+  C_{\mathrm{CF}}(v) = \frac{r}{n-1}\cdot\frac{r}{\sum_{u} R(u,v)},
+\]
+the Wasserman--Faust analogue of information centrality ($r$ = other nodes in the
+component).  Because the resistance of an edge is $1/\hat w = d$ at $\alpha=1$, on
+a tree $C_{\mathrm{CF}}$ equals geodesic closeness with $\alpha = 1$; parallel
+paths lower $R$, so $C_{\mathrm{CF}}$ can exceed 1 (on $C_4$ it is $1.2$).
+Current-flow betweenness counts, for every pair $s,t$ in the same component, the
+throughput $\tfrac12\sum_j \hat w_{vj}\,|p_v - p_j|$ of a unit $s\to t$ current;
+for edge $e=(a,b)$ the potential drop is $g_e[s]-g_e[t]$ with
+$g_e = L^{+}_{a\cdot} - L^{+}_{b\cdot}$, so all pairs are summed in one sorted pass.
+Its team delta is normalised exactly like the geodesic one
+(\S\ref{sec:paired} uses both).
+
+\subsection{Robustness Curve}
+Engineers are removed in adaptive order of weighted betweenness.  With $s(q)$ the
+largest component after $q$ removals divided by $N$, the score is Schneider's
+$R = \frac{1}{N}\sum_{q=1}^{N} s(q) \in [0, \tfrac12)$: $(N-1)/(2N)$ for $K_N$,
+$(N-1)/N^2$ for a star.  The same area is reported for the mean closeness
+relative to the full team.
+
+\subsection{Truck Factor}
+Degree of authorship (Fritz et al.) of developer $d$ on file $f$:
+$\mathrm{DOA} = 3.293 + 1.098\,\mathrm{FA} + 0.164\,\mathrm{DL} - 0.321\ln(1+\mathrm{AC})$.
+$d$ authors $f$ when $\mathrm{DOA}/\max_{d'}\mathrm{DOA} > 0.75$ and
+($\mathrm{DOA} \ge 3.293$ or $d$ created $f$).  The truck factor removes the most
+prolific author until fewer than half of the files have an author (Avelino et al.);
+it reproduces the published values for \texttt{jashkenas/backbone} (2) and
+\texttt{less/less.js} (1).
+
+\subsection{Socio-Technical Congruence}
+$C_R = T_A T_D T_A^{\top}$ with $T_A$ the binary developer$\times$file assignment
+and $T_D$ the identity plus co-change pairs ($\ge 2$ commits, commits of more than
+30 files ignored); ticket dependencies are added to the requirements.  Congruence
+is the share of required pairs $i \ne j$ tied in the affinity graph.  For a
+candidate, the share of uncovered pairs $(i,j)$ with sampled ties to both $i$ and
+$j$ is reported per iteration.  It is a diagnostic: later longitudinal work found
+weaker effects than the original studies.
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section*{References}
@@ -334,6 +565,29 @@ the $O(n^3)$ memory of the dense kernel.
         \emph{Physical Review E}, 71, 065103.
   \item Brandes, U. (2001). A faster algorithm for betweenness centrality.
         \emph{Journal of Mathematical Sociology}, 25(2), 163--177.
+  \item Casella, G. (1985). An introduction to empirical Bayes data analysis.
+        \emph{The American Statistician}, 39(2), 83--87.
+  \item Flegal, J. M., Haran, M. and Jones, G. L. (2008). Markov chain Monte
+        Carlo: can we trust the third significant figure?
+        \emph{Statistical Science}, 23(2), 250--260.
+  \item De Domenico, M., Sol\'e-Ribalta, A., Omodei, E., G\'omez, S. and
+        Arenas, A. (2015). Ranking in interconnected multilayer networks
+        reveals versatile nodes. \emph{Nature Communications}, 6, 6868.
+  \item Holme, P. and Saram\"aki, J. (2012). Temporal networks.
+        \emph{Physics Reports}, 519(3), 97--125.
+  \item Burt, R. S. (1992). \emph{Structural Holes}. Harvard University Press.
+  \item Newman, M. E. J. (2005). A measure of betweenness centrality based on
+        random walks. \emph{Social Networks}, 27(1), 39--54.
+  \item Brandes, U. and Fleischer, D. (2005). Centrality measures based on
+        current flow. \emph{STACS 2005}, LNCS 3404, 533--544.
+  \item Schneider, C. M. et al. (2011). Mitigation of malicious attacks on
+        networks. \emph{PNAS}, 108(10), 3838--3841.
+  \item Avelino, G., Passos, L., Hora, A. and Valente, M. T. (2016). A novel
+        approach for estimating truck factors. \emph{ICPC 2016}; arXiv:1604.06766.
+  \item Cataldo, M., Herbsleb, J. D. and Carley, K. M. (2008). Socio-technical
+        congruence. \emph{ESEM 2008}, 2--11.
+  \item Glasserman, P. (2003). \emph{Monte Carlo Methods in Financial
+        Engineering}, \S4.2 (common random numbers). Springer.
 \end{itemize}
 
 \end{document}

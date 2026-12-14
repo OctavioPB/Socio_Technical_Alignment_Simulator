@@ -54,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install "ruff>=0.4"
-      - run: ruff check --output-format=github apps/api simulation pipelines
+      - run: ruff check --output-format=github apps/api simulation pipelines validation
 
   # ─── Python tests (real Neo4j + Redis) ───────────────────────────────────────
   python-test:
@@ -95,7 +95,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
-      - run: pytest tests/ simulation/tests/ -v --cov --cov-report=xml --cov-report=term
+      - run: pytest tests/ simulation/tests/ -v -m "not slow" --cov --cov-report=xml --cov-report=term
         env:
           NEO4J_URI: bolt://localhost:7687
           NEO4J_USER: neo4j
@@ -107,6 +107,10 @@ jobs:
           GITHUB_WEBHOOK_SECRET: ""
           SLACK_SIGNING_SECRET: ""
           JIRA_WEBHOOK_SECRET: ""
+      # Wall-clock performance contract (1000 iterations / 50 nodes < 2 s), measured without
+      # coverage: line tracing inflates the hot loop by roughly 30 %.
+      - name: Performance contract (no coverage)
+        run: pytest simulation/tests/ -v -m slow -p no:cacheprovider
       - uses: codecov/codecov-action@v4
         if: always()
         with:
@@ -163,11 +167,32 @@ jobs:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_placeholder
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # ─── Avro schema compatibility (ADR-011) ─────────────────────────────────────
+  # BACKWARD_TRANSITIVE + STAS rules (no field removed, renamed or retyped; new fields
+  # need a default) for every schemas/*.avsc against history/ and the base branch.
+  # Avro resolution rules in plain Python (stdlib only): no registry needed.
+  schema-compat:
+    name: Avro Schema Compatibility
+    needs: changes
+    if: needs.changes.outputs.python == 'true' || github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check schemas against history and the base branch
+        run: python -m pipelines.kafka.schema_compat --base "origin/${BASE_REF}"
+        env:
+          BASE_REF: ${{ github.base_ref || 'master' }}
+
   # ─── Single required check for branch protection ─────────────────────────────
   ci-ok:
     name: CI OK
     if: always()
-    needs: [python-lint, python-test, web-lint, web-build]
+    needs: [python-lint, python-test, schema-compat, web-lint, web-build]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any required job failed or was cancelled

@@ -53,6 +53,8 @@ ingress:
 config:
   neo4jUri: "bolt://neo4j:7687"
   kafkaBootstrapServers: "kafka:9092"
+  # ADR-011: empty disables registry framing (events carry embedded schemas)
+  schemaRegistryUrl: "http://schema-registry:8081"
   redisUrl: "redis://redis:6379"
   simulationGdsThreshold: "200"
   logLevel: "INFO"
@@ -60,6 +62,21 @@ config:
   metricsEnabled: "true"
   environment: "production"
   corsOrigins: '["https://app.stas.io"]'
+
+# ADR-011 schema registry (Karapace). Disable if you run a managed registry and point
+# config.schemaRegistryUrl at it; the bootstrap Job is then skipped too.
+schemaRegistry:
+  enabled: true
+  image: "ghcr.io/aiven-open/karapace:6.2.4"
+  topicName: "_schemas"
+  replicationFactor: "1"   # raise with the Kafka cluster
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
 
 # Secrets are provided via external-secrets or kubectl create secret.
 # Never set real values here.

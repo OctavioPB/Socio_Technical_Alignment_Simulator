@@ -3,6 +3,9 @@
 POST /candidates/extract          — run NLP extraction; cache profile
 GET  /candidates/                 — list all extracted candidates
 GET  /candidates/{candidate_id}   — retrieve one profile by ID
+
+Auth (ADR-005): mounted with ``require_auth``; extraction needs ``recruiter``.
+Profiles are stored per tenant, so one tenant never sees another's candidates.
 """
 
 from __future__ import annotations
@@ -13,9 +16,10 @@ import uuid
 from typing import Annotated
 
 import anthropic as _anthropic
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from apps.api.core.auth import Claims, require_role
 from apps.api.core.config import settings
 from apps.api.core.rate_limit import EXTRACT_LIMIT, limiter
 from apps.api.models.graph_models import CandidateProfile
@@ -25,8 +29,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/candidates", tags=["candidates"])
 
 _CANDIDATE_TTL = 86_400 * 7   # 7 days
-_CANDIDATE_KEY = "stas:candidate:{}"
-_CANDIDATE_INDEX = "stas:candidate_ids"
+_CANDIDATE_KEY = "stas:candidate:{tenant}:{cid}"
+_CANDIDATE_INDEX = "stas:candidate_ids:{tenant}"
 
 
 # ── Redis helper (same pattern as simulation_engine.py) ───────────────────────
@@ -68,9 +72,10 @@ class ExtractRequest(BaseModel):
     response_model=CandidateProfile,
     status_code=status.HTTP_200_OK,
     summary="Extract a candidate profile via the NLP agent",
+    dependencies=[Depends(require_role("recruiter"))],
 )
 @limiter.limit(EXTRACT_LIMIT)
-async def extract(request: Request, body: ExtractRequest) -> CandidateProfile:
+async def extract(request: Request, body: ExtractRequest, claims: Claims) -> CandidateProfile:
     """Analyse a GitHub repository (and optional interview transcript) with the
     Claude NLP agent and return a structured CandidateProfile.
 
@@ -104,12 +109,13 @@ async def extract(request: Request, body: ExtractRequest) -> CandidateProfile:
     client = await _redis()
     if client is not None:
         try:
+            tenant = claims.tenant_id
             await client.setex(
-                _CANDIDATE_KEY.format(profile.candidate_id),
+                _CANDIDATE_KEY.format(tenant=tenant, cid=profile.candidate_id),
                 _CANDIDATE_TTL,
                 profile.model_dump_json(),
             )
-            await client.sadd(_CANDIDATE_INDEX, profile.candidate_id)
+            await client.sadd(_CANDIDATE_INDEX.format(tenant=tenant), profile.candidate_id)
         except Exception as exc:
             logger.warning("Failed to persist candidate profile: %s", exc)
         finally:
@@ -124,6 +130,7 @@ async def extract(request: Request, body: ExtractRequest) -> CandidateProfile:
     summary="List all extracted candidate profiles",
 )
 async def list_candidates(
+    claims: Claims,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[CandidateProfile]:
     """Return the most recently extracted candidate profiles (newest first).
@@ -136,10 +143,11 @@ async def list_candidates(
         return []
 
     try:
-        ids: set[str] = await client.smembers(_CANDIDATE_INDEX)
+        tenant = claims.tenant_id
+        ids: set[str] = await client.smembers(_CANDIDATE_INDEX.format(tenant=tenant))
         profiles: list[CandidateProfile] = []
         for cid in list(ids)[:limit]:
-            raw = await client.get(_CANDIDATE_KEY.format(cid))
+            raw = await client.get(_CANDIDATE_KEY.format(tenant=tenant, cid=cid))
             if raw:
                 with contextlib.suppress(Exception):
                     profiles.append(CandidateProfile.model_validate_json(raw))
@@ -158,7 +166,7 @@ async def list_candidates(
     response_model=CandidateProfile,
     summary="Retrieve a candidate profile by ID",
 )
-async def get_candidate(candidate_id: str) -> CandidateProfile:
+async def get_candidate(candidate_id: str, claims: Claims) -> CandidateProfile:
     """Fetch a previously extracted candidate profile from Redis.
 
     Profiles expire after 7 days.
@@ -171,7 +179,9 @@ async def get_candidate(candidate_id: str) -> CandidateProfile:
         )
 
     try:
-        raw = await client.get(_CANDIDATE_KEY.format(candidate_id))
+        raw = await client.get(
+            _CANDIDATE_KEY.format(tenant=claims.tenant_id, cid=candidate_id)
+        )
     finally:
         await client.aclose()
 

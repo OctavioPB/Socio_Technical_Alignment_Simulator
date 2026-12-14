@@ -4,6 +4,10 @@ import { useState, useEffect, useCallback } from "react"
 import { Nav } from "@/components/ui/Nav"
 import { Footer } from "@/components/ui/Footer"
 import { Eyebrow } from "@/components/ui/Eyebrow"
+import { authFetch } from "@/lib/api/http"
+
+// ADR-005: destructive admin calls must name their target; the modal is the user's confirmation
+const CONFIRM_ALL = { "X-Confirm-Destructive": "all" }
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
@@ -247,7 +251,7 @@ export default function AdminPage() {
   const fetchStats = useCallback(async () => {
     setStatsLoading(true)
     try {
-      const r = await fetch(`${API}/admin/stats`)
+      const r = await authFetch(`${API}/admin/stats`)
       if (r.ok) setStats(await r.json())
       else addLog("error", `Stats fetch failed: HTTP ${r.status}`)
     } catch {
@@ -276,7 +280,7 @@ export default function AdminPage() {
   const handleSeed = () =>
     run("seed", async () => {
       addLog("info", "Seeding synthetic data…")
-      const r = await fetch(`${API}/admin/seed`, { method: "POST" })
+      const r = await authFetch(`${API}/admin/seed`, { method: "POST" })
       const body = await r.json()
       if (r.ok) {
         addLog(
@@ -292,7 +296,7 @@ export default function AdminPage() {
     run("clearGraph", async () => {
       setConfirmTarget(null)
       addLog("info", "Clearing graph database…")
-      const r = await fetch(`${API}/admin/graph`, { method: "DELETE" })
+      const r = await authFetch(`${API}/admin/graph`, { method: "DELETE", headers: CONFIRM_ALL })
       const body = await r.json()
       if (r.ok) {
         addLog("success", `Graph cleared — ${body.nodes_deleted} nodes, ${body.edges_deleted} edges deleted`)
@@ -305,7 +309,7 @@ export default function AdminPage() {
     run("clearRedis", async () => {
       setConfirmTarget(null)
       addLog("info", "Flushing Redis cache…")
-      const r = await fetch(`${API}/admin/redis`, { method: "DELETE" })
+      const r = await authFetch(`${API}/admin/redis`, { method: "DELETE", headers: CONFIRM_ALL })
       const body = await r.json()
       if (r.ok) {
         addLog("success", `Redis flushed — ${body.keys_deleted} stas:* keys deleted`)
@@ -540,21 +544,21 @@ export default function AdminPage() {
                   setConfirmTarget(null)
                   await run("clearGraph", async () => {
                     addLog("info", "Quick reset: clearing graph…")
-                    const r = await fetch(`${API}/admin/graph`, { method: "DELETE" })
+                    const r = await authFetch(`${API}/admin/graph`, { method: "DELETE", headers: CONFIRM_ALL })
                     const b = await r.json()
                     if (r.ok) addLog("success", `Graph cleared — ${b.nodes_deleted} nodes deleted`)
                     else addLog("error", `Clear failed: ${b.detail}`)
                   })
                   await run("clearRedis", async () => {
                     addLog("info", "Quick reset: flushing Redis…")
-                    const r = await fetch(`${API}/admin/redis`, { method: "DELETE" })
+                    const r = await authFetch(`${API}/admin/redis`, { method: "DELETE", headers: CONFIRM_ALL })
                     const b = await r.json()
                     if (r.ok) addLog("success", `Redis flushed — ${b.keys_deleted} keys deleted`)
                     else addLog("error", `Redis flush failed: ${b.detail}`)
                   })
                   await run("seed", async () => {
                     addLog("info", "Quick reset: seeding…")
-                    const r = await fetch(`${API}/admin/seed`, { method: "POST" })
+                    const r = await authFetch(`${API}/admin/seed`, { method: "POST" })
                     const b = await r.json()
                     if (r.ok) addLog("success", `Seeded ${b.engineers_seeded} engineers, ${b.edges_seeded} edges`)
                     else addLog("error", `Seed failed: ${b.detail}`)

@@ -4,11 +4,12 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
+from apps.api.core.auth import check_auth_configuration, require_auth, require_role
 from apps.api.core.config import settings
 from apps.api.core.logging_config import configure_logging
 from apps.api.core.metrics import MetricsMiddleware, metrics_router
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    # ── Auth configuration (ADR-005): refuse the dev bypass in production ──
+    check_auth_configuration()
+
     # ── Sentry (prod only) ─────────────────────────────────────────────────
     if settings.sentry_dsn:
         import sentry_sdk
@@ -63,9 +67,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             settings.kafka_bootstrap_servers,
         )
 
+    # ── Schema registry (ADR-011; optional — embedded schemas without it) ──
+    app.state.avro_serde = None
+    if settings.schema_registry_url:
+        from pipelines.kafka.registry import RegistrySerde, SchemaRegistryClient
+
+        app.state.avro_serde = RegistrySerde(SchemaRegistryClient(settings.schema_registry_url))
+        logger.info("Telemetry events framed with registry %s", settings.schema_registry_url)
+
     yield
 
     # ── Shutdown ────────────────────────────────────────────────────────────
+    if app.state.avro_serde:
+        await app.state.avro_serde.client.aclose()
     if app.state.kafka_producer:
         await app.state.kafka_producer.stop()
     await driver.close()
@@ -131,12 +145,20 @@ if settings.metrics_enabled:
     app.add_middleware(MetricsMiddleware)
 
 # ── Routers ────────────────────────────────────────────────────────────────────
-app.include_router(graph.router)
-app.include_router(telemetry.router)
-app.include_router(simulation.router)
-app.include_router(candidates.router)
-app.include_router(analysis.router)
-app.include_router(admin.router)
+# ADR-005: every router requires authentication unless it is listed in
+# PUBLIC_ROUTE_PREFIXES with its own justification; tests/test_auth_coverage.py
+# fails when a route is neither protected nor allowlisted.
+_authenticated = [Depends(require_auth)]
+
+app.include_router(graph.router, dependencies=_authenticated)
+app.include_router(simulation.router, dependencies=_authenticated)
+app.include_router(candidates.router, dependencies=_authenticated)
+app.include_router(analysis.router, dependencies=_authenticated)
+app.include_router(admin.router, dependencies=[Depends(require_role("admin"))])
+
+# Public by design:
+app.include_router(simulation.public_router)  # token-gated shared report
+app.include_router(telemetry.router)  # webhooks, authenticated by HMAC signature
 
 if settings.metrics_enabled:
     app.include_router(metrics_router)
@@ -144,7 +166,7 @@ if settings.metrics_enabled:
 
 @app.get("/health", tags=["ops"])
 async def health() -> dict[str, str]:
-    kafka_ok = app.state.kafka_producer is not None
+    kafka_ok = getattr(app.state, "kafka_producer", None) is not None
     return {
         "status": "ok",
         "service": "stas-api",

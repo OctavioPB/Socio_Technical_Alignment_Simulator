@@ -1,0 +1,46 @@
+{
+  "type": "record",
+  "name": "SampleEvent",
+  "namespace": "io.stas.test",
+  "doc": "Fixture for ADR-011 compatibility tests.",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": "string"
+    },
+    {
+      "name": "count",
+      "type": "int"
+    },
+    {
+      "name": "kind",
+      "type": {
+        "type": "enum",
+        "name": "Kind",
+        "symbols": [
+          "A",
+          "B"
+        ]
+      }
+    },
+    {
+      "name": "tags",
+      "type": {
+        "type": "array",
+        "items": "string"
+      },
+      "default": []
+    },
+    {
+      "name": "timestamp",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    },
+    {
+      "name": "repo",
+      "type": "string"
+    }
+  ]
+}

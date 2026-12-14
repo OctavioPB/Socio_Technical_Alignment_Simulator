@@ -47,7 +47,9 @@ def resolved_neo4j_uri(neo4j_uri: str, _neo4j_container) -> str:
     return _neo4j_container.get_connection_url()
 
 
-@pytest.fixture(scope="session")
+# Function-scoped on purpose: an async driver is bound to the event loop that
+# created it, and pytest-asyncio runs each test on its own loop.
+@pytest.fixture()
 async def neo4j_driver(
     resolved_neo4j_uri: str,
     neo4j_credentials: tuple[str, str],

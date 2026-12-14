@@ -16,9 +16,19 @@ class Settings(BaseSettings):
 
     # ── Simulation ────────────────────────────────────────────────────────────
     simulation_gds_threshold: int = 200
+    # ADR-009 collaboration model: decay time constant in days (≤ 0 disables decay)
+    # and coefficients of the affinity layers (BLOCKS_TICKET_OF is never affinity).
+    graph_decay_tau_days: float = 90.0
+    graph_layer_coefficients: dict[str, float] = {"review": 1.0, "help": 1.0, "pair": 2.0}
+    # ADR-010: commit-log windows in days.  Congruence uses recent co-change; the
+    # truck factor uses all history STAS has when 0.
+    congruence_window_days: int = 180
+    truck_factor_window_days: int = 0
 
     # ── Kafka ─────────────────────────────────────────────────────────────────
     kafka_bootstrap_servers: str = "localhost:9092"
+    # ADR-011: Confluent-compatible schema registry (Karapace). Empty = embedded schemas.
+    schema_registry_url: str = ""
 
     # ── Redis ─────────────────────────────────────────────────────────────────
     redis_url: str = "redis://localhost:6379"
@@ -34,6 +44,12 @@ class Settings(BaseSettings):
     # https://<your-clerk-domain>/.well-known/jwks.json
     # Leave empty to bypass auth validation in dev.
     clerk_jwks_url: str = ""
+    # Optional hardening (ADR-005): expected `iss` (your Clerk Frontend API URL) and
+    # allowed `azp` origins. Empty = not checked.
+    clerk_issuer: str = ""
+    clerk_authorized_parties: list[str] = []
+    # Role of a user acting outside any Clerk organization (their own tenant).
+    auth_personal_role: str = "viewer"
 
     # ── Rate limiting ─────────────────────────────────────────────────────────
     rate_limit_sim_per_hour: int = 100      # simulation runs per tenant/hour

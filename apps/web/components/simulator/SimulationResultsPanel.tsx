@@ -1,9 +1,10 @@
 "use client"
 
 import { useState, useCallback } from "react"
-import type { SimulationResult, SkillGapMatch } from "@/lib/api/types"
+import type { MetricDistribution, SimulationResult, SkillGapMatch } from "@/lib/api/types"
 import type { Slot } from "@/lib/store/simulation"
 import { CentralityRingChart } from "./CentralityRingChart"
+import { authFetch } from "@/lib/api/http"
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? ""
@@ -32,7 +33,7 @@ function ShareButton({ resultId }: { resultId: string }) {
   const handleShare = useCallback(async () => {
     setState("loading")
     try {
-      const res = await fetch(`${BASE}/simulation/share/${resultId}`, { method: "POST" })
+      const res = await authFetch(`${BASE}/simulation/share/${resultId}`, { method: "POST" })
       if (!res.ok) throw new Error("Share failed")
       const { token } = (await res.json()) as { token: string }
       const url = `${APP_URL}/report/${token}`
@@ -74,6 +75,24 @@ function ShareButton({ resultId }: { resultId: string }) {
       {label}
     </button>
   )
+}
+
+/**
+ * "p5–p95 [lo, hi]": the range of simulated outcomes (90% of scenarios).
+ * Falls back to the mean's 95% CI for results that predate percentiles.
+ */
+function decayTauLabel(taus: Record<string, number | null>): string {
+  const values = Array.from(new Set(Object.values(taus).filter((t): t is number => t != null)))
+  return values.length ? values.sort((a, b) => a - b).join("/") : "∞"
+}
+
+function outcomeRange(d: MetricDistribution, digits: number): string {
+  const lo = d.percentiles?.p5
+  const hi = d.percentiles?.p95
+  if (lo == null || hi == null) {
+    return `95% CI [${d.ci_95[0].toFixed(digits)}, ${d.ci_95[1].toFixed(digits)}]`
+  }
+  return `p5–p95 [${lo.toFixed(digits)}, ${hi.toFixed(digits)}]`
 }
 
 export function SimulationResultsPanel({ result, candidateName, slot }: Props) {
@@ -191,8 +210,7 @@ export function SimulationResultsPanel({ result, candidateName, slot }: Props) {
                   marginTop: 2,
                 }}
               >
-                95% CI [{result.time_to_value_weeks.ci_95[0].toFixed(1)},{" "}
-                {result.time_to_value_weeks.ci_95[1].toFixed(1)}]
+                {outcomeRange(result.time_to_value_weeks, 1)}
               </div>
             </div>
 
@@ -241,9 +259,52 @@ export function SimulationResultsPanel({ result, candidateName, slot }: Props) {
             marginBottom: 14,
           }}
         >
-          Closeness 95% CI [{result.closeness_centrality.ci_95[0].toFixed(3)},{" "}
-          {result.closeness_centrality.ci_95[1].toFixed(3)}] · σ{" "}
-          {result.closeness_centrality.std.toFixed(4)}
+          <div>
+            Closeness {outcomeRange(result.closeness_centrality, 3)} · σ{" "}
+            {result.closeness_centrality.std.toFixed(4)}
+          </div>
+          <div title="95% CI of the mean and its Monte Carlo standard error: how precisely the simulation pinned down the average, not the spread of outcomes">
+            Mean 95% CI [{result.closeness_centrality.ci_95[0].toFixed(3)},{" "}
+            {result.closeness_centrality.ci_95[1].toFixed(3)}]
+            {result.closeness_centrality.mcse != null &&
+              ` · MCSE ${result.closeness_centrality.mcse.toFixed(4)}`}
+            {" · "}
+            {result.n_iterations}
+            {result.n_iterations_requested != null &&
+            result.n_iterations_requested > result.n_iterations
+              ? `/${result.n_iterations_requested} runs (converged early)`
+              : " runs"}
+            {result.rate_model === "gamma_poisson" && " · overdispersed rates"}
+          </div>
+          {result.constraint && result.modularity_delta && (
+            <div title="ADR-010 brokerage. Burt's constraint: 1 = all contacts know each other (no brokerage), lower = spans structural holes. Modularity Δ < 0: the candidate's ties cross the team's existing groups; > 0: they reinforce one group.">
+              Brokerage: constraint {result.constraint.mean.toFixed(2)} · effective size{" "}
+              {result.effective_size?.mean.toFixed(1)} · modularity Δ{" "}
+              {result.modularity_delta.mean >= 0 ? "+" : ""}
+              {result.modularity_delta.mean.toFixed(3)}
+              {result.modularity_delta.mean < 0 ? " (bridges groups)" : " (joins one group)"}
+            </div>
+          )}
+          {result.current_flow_closeness && (
+            <div title="Current-flow (random-walk) closeness counts every path, not only the shortest one: redundant routes raise it, so it can exceed 1.">
+              Flow closeness {result.current_flow_closeness.mean.toFixed(3)}
+              {result.current_flow_betweenness_delta &&
+                ` · flow betweenness Δ ${result.current_flow_betweenness_delta.mean.toFixed(4)}`}
+            </div>
+          )}
+          {result.congruence_coverage && result.team_congruence != null && (
+            <div title="Socio-technical congruence (diagnostic, not a guarantee): the share of engineer pairs whose code or tickets depend on each other who actually collaborate, and the share of the missing pairs this candidate would connect (tied to both).">
+              Congruence {(result.team_congruence * 100).toFixed(0)}% · brokers{" "}
+              {(result.congruence_coverage.mean * 100).toFixed(0)}% of{" "}
+              {result.n_coordination_gaps} coordination gaps
+            </div>
+          )}
+          {result.decay_tau_days && (
+            <div title="ADR-009: each interaction counts exp(−age/τ), so ties that have gone quiet weigh less than current ones. Ticket blocks are a dependency, not a tie, and do not count.">
+              Recent collaboration weighs more (τ ≈ {decayTauLabel(result.decay_tau_days)} days) ·
+              blocks excluded
+            </div>
+          )}
         </div>
 
         {/* Knowledge gap coverage */}

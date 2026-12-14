@@ -9,6 +9,7 @@ import { useState, useTransition } from "react"
 import { useGraphStore } from "@/lib/store/graph"
 import { formatSnapshotDate } from "@/lib/graph-utils"
 import type { SnapshotMeta } from "@/lib/api/types"
+import { authFetch } from "@/lib/api/http"
 
 interface Props {
   teamId: string
@@ -29,7 +30,7 @@ export function GraphSnapshotSelector({ teamId, snapshots }: Props) {
     startTransition(async () => {
       try {
         const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
-        const res = await fetch(
+        const res = await authFetch(
           `${apiBase}/graph/teams/${teamId}/snapshot/${snapshotId}`,
         )
         if (!res.ok) throw new Error(`HTTP ${res.status}`)

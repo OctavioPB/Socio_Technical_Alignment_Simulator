@@ -6,6 +6,9 @@ const isProtectedRoute = createRouteMatcher([
   "/teams(.*)",
   "/candidates(.*)",
   "/simulate(.*)",
+  "/admin(.*)",
+  "/attrition(.*)",
+  "/risk(.*)",
 ])
 
 // Real Clerk keys are pk_test_<base64, 40+ chars> or pk_live_<base64, 40+ chars>

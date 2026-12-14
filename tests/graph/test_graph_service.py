@@ -19,6 +19,8 @@ from apps.api.services.graph_service import GraphService, _compute_centrality_ne
 
 pytestmark = pytest.mark.asyncio
 
+ORG = "org_test"  # every fixture node belongs to this tenant (ADR-005)
+
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -38,9 +40,9 @@ async def _seed_minimal_team(driver: AsyncDriver, team_id: str = "test-team") ->
                 """
                 MERGE (e:Engineer {id: $id})
                 SET e.name = $name, e.skills = $skills,
-                    e.seniority = $seniority, e.team = $team
+                    e.seniority = $seniority, e.team = $team, e.org_id = $org_id
                 """,
-                eng,
+                {**eng, "org_id": ORG},
             )
 
         # Edges: A→B (weight=8), B→C (weight=5), A→C (weight=3), C→D (weight=7)
@@ -66,7 +68,7 @@ class TestGetTeamGraph:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("test-team")
         assert snapshot.node_count == 4
 
@@ -74,7 +76,7 @@ class TestGetTeamGraph:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("test-team")
         assert snapshot.edge_count == 4
 
@@ -82,14 +84,14 @@ class TestGetTeamGraph:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("test-team")
         assert snapshot.team_id == "test-team"
 
     async def test_empty_team_returns_empty_snapshot(
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("nonexistent-team")
         assert snapshot.node_count == 0
         assert snapshot.edge_count == 0
@@ -104,15 +106,16 @@ class TestGetTeamGraph:
                 {"id": "t2-eng", "team": "team-2", "name": "Bob B", "skills": ["Go"], "seniority": "mid"},
             ]:
                 await session.run(
-                    "MERGE (e:Engineer {id: $id}) SET e.name=$name, e.skills=$skills, e.seniority=$seniority, e.team=$team",
-                    eng,
+                    "MERGE (e:Engineer {id: $id}) SET e.name=$name, e.skills=$skills,"
+                    " e.seniority=$seniority, e.team=$team, e.org_id=$org_id",
+                    {**eng, "org_id": ORG},
                 )
             await session.run(
                 "MATCH (a:Engineer {id: 't1-eng'}) MATCH (b:Engineer {id: 't2-eng'})"
                 " MERGE (a)-[r:REVIEWS_PR_OF]->(b) SET r.weight = 3"
             )
 
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snap_t1 = await service.get_team_graph("team-1")
         assert snap_t1.edge_count == 0  # cross-team edge must not appear
 
@@ -120,7 +123,7 @@ class TestGetTeamGraph:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("test-team")
         alice = next(n for n in snapshot.nodes if n.id == "eng-a")
         assert alice.name == "Alice Chen"
@@ -131,7 +134,7 @@ class TestGetTeamGraph:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         snapshot = await service.get_team_graph("test-team")
         ab_edge = next(
             e for e in snapshot.edges
@@ -148,7 +151,7 @@ class TestGetShortestPaths:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         paths = await service.get_shortest_paths("eng-a", "eng-b")
         assert len(paths) >= 1
         assert paths[0].distance == 1
@@ -157,7 +160,7 @@ class TestGetShortestPaths:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         paths = await service.get_shortest_paths("eng-a", "eng-d")
         assert "eng-a" in paths[0].path
         assert "eng-d" in paths[0].path
@@ -168,10 +171,11 @@ class TestGetShortestPaths:
         async with neo4j_driver.session() as session:
             for eng_id in ["iso-1", "iso-2"]:
                 await session.run(
-                    "MERGE (e:Engineer {id: $id}) SET e.name=$id, e.skills=[], e.seniority='mid', e.team='iso'",
-                    {"id": eng_id},
+                    "MERGE (e:Engineer {id: $id}) SET e.name=$id, e.skills=[], e.seniority='mid',"
+                    " e.team='iso', e.org_id=$org_id",
+                    {"id": eng_id, "org_id": ORG},
                 )
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         paths = await service.get_shortest_paths("iso-1", "iso-2")
         assert paths == []
 
@@ -179,7 +183,7 @@ class TestGetShortestPaths:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         paths = await service.get_shortest_paths("eng-a", "eng-a")
         # shortestPath from a node to itself returns empty in Neo4j 5.x
         assert isinstance(paths, list)
@@ -193,7 +197,7 @@ class TestGetCentralityScores:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         scores = await service.get_centrality_scores("test-team")
         assert len(scores) == 4
 
@@ -201,7 +205,7 @@ class TestGetCentralityScores:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         scores = await service.get_centrality_scores("test-team")
         for score in scores:
             assert 0.0 <= score.closeness <= 1.0, f"Out of range: {score}"
@@ -210,7 +214,7 @@ class TestGetCentralityScores:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         scores = await service.get_centrality_scores("test-team")
         for score in scores:
             assert score.betweenness >= 0.0
@@ -219,7 +223,7 @@ class TestGetCentralityScores:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         scores = await service.get_centrality_scores("test-team")
         for score in scores:
             assert score.degree >= 0
@@ -229,7 +233,7 @@ class TestGetCentralityScores:
     ) -> None:
         """In A—B—C—D with A→C shortcut, A and C should have higher centrality than D."""
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         scores = await service.get_centrality_scores("test-team")
         by_id = {s.engineer_id: s for s in scores}
         # D is a leaf node — should have lower closeness than hub nodes
@@ -297,7 +301,7 @@ class TestCandidateNodeLifecycle:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         candidate = CandidateInsert(
             id="cand-test-001",
             name="Eve Wilson",
@@ -321,7 +325,7 @@ class TestCandidateNodeLifecycle:
     ) -> None:
         """Engineers sharing skills with the candidate should get SHARES_DOMAIN_WITH edges."""
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         candidate = CandidateInsert(
             id="cand-test-002",
             name="Frank Lee",
@@ -343,7 +347,7 @@ class TestCandidateNodeLifecycle:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         candidate = CandidateInsert(
             id="cand-test-003",
             name="Grace Kim",
@@ -364,7 +368,7 @@ class TestCandidateNodeLifecycle:
     async def test_delete_is_idempotent(
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         # Deleting a nonexistent candidate should not raise
         await service.delete_candidate_node("does-not-exist")
 
@@ -372,7 +376,7 @@ class TestCandidateNodeLifecycle:
         self, neo4j_driver: AsyncDriver, clean_db: None
     ) -> None:
         await _seed_minimal_team(neo4j_driver)
-        service = GraphService(neo4j_driver)
+        service = GraphService(neo4j_driver, ORG)
         candidate = CandidateInsert(
             id="cand-test-004",
             name="Hiro Tanaka",

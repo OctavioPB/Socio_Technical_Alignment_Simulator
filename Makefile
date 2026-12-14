@@ -1,43 +1,68 @@
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 
-.PHONY: dev dev-down dev-logs test lint graph-migrate graph-seed sim-run dag-test kafka-events \
-        deploy-staging deploy-prod k8s-apply k8s-diff helm-lint load-test pii-audit bundle-analyze help
+.PHONY: help install dev dev-down dev-logs test test-python test-graph test-web lint lint-python \
+        lint-web typecheck graph-migrate graph-seed validate validate-gate dag-test kafka-events \
+        telemetry-logs deploy-staging deploy-prod k8s-apply k8s-diff helm-lint load-test pii-audit \
+        bundle-analyze
+
+PYTHON ?= python
+PY_SRC := apps/api simulation pipelines validation
 
 # ─── Default target ────────────────────────────────────────────────────────────
 help:
 	@echo "STAS — Socio-Technical Alignment Simulator"
 	@echo ""
-	@echo "  make dev           Start full stack (Docker Compose)"
-	@echo "  make dev-down      Stop and remove containers + volumes"
-	@echo "  make dev-logs      Tail logs from all services"
-	@echo "  make test          Run all test suites"
-	@echo "  make lint          Lint Python + TypeScript"
-	@echo "  make graph-seed    Seed Neo4j with synthetic team data"
-	@echo "  make sim-run       Run a test simulation from CLI"
-	@echo "  make dag-test      Test Airflow DAGs with dag.test()"
-	@echo "  make kafka-events  Produce synthetic telemetry events to Kafka"
+	@echo "Setup:"
+	@echo "  make install         Install Python (editable, dev extras) and web dependencies"
+	@echo ""
+	@echo "Local stack (Docker Compose):"
+	@echo "  make dev             Start the full stack"
+	@echo "  make dev-down        Stop containers and delete volumes"
+	@echo "  make dev-logs        Tail logs from all services"
+	@echo "  make graph-seed      Apply migrations and seed Neo4j with demo data"
+	@echo ""
+	@echo "Quality (runs on the host, same as CI):"
+	@echo "  make test            Python tests (Neo4j tests skip without NEO4J_URI)"
+	@echo "  make test-graph      Python tests against Neo4j (needs NEO4J_URI)"
+	@echo "  make test-web        Web unit tests (vitest)"
+	@echo "  make lint            ruff + next lint"
+	@echo "  make typecheck       TypeScript type check"
+	@echo ""
+	@echo "Validation (ADR-019):"
+	@echo "  make validate        Synthetic backtest report -> validation-reports/"
+	@echo "  make validate-gate   Release gate: current engine vs committed baseline"
+	@echo ""
+	@echo "Pipelines:"
+	@echo "  make dag-test        Run Airflow DAGs with 'airflow dags test'"
+	@echo "  make kafka-events    Produce synthetic telemetry events to Kafka"
 	@echo ""
 	@echo "Deployment:"
-	@echo "  make deploy-staging VERSION=0.4.0   Build, push, deploy to staging"
-	@echo "  make deploy-prod    VERSION=0.4.0   Deploy to production (requires confirm)"
-	@echo "  make k8s-diff                       Diff manifests vs live cluster"
-	@echo "  make helm-lint                      Lint Helm chart"
+	@echo "  make deploy-staging VERSION=x.y.z   Build, push, deploy to staging"
+	@echo "  make deploy-prod    VERSION=x.y.z   Deploy to production (asks to confirm)"
+	@echo "  make k8s-diff                       Diff manifests against the live cluster"
+	@echo "  make helm-lint                      Lint the Helm chart"
 	@echo ""
-	@echo "Performance + Security:"
+	@echo "Performance + security:"
 	@echo "  make load-test                      k6 load test (50 VUs)"
 	@echo "  make pii-audit ARGS='--log-dir /var/log/stas'   PII scan"
 	@echo "  make bundle-analyze                 Next.js bundle report"
+
+# ─── Setup ─────────────────────────────────────────────────────────────────────
+install:
+	$(PYTHON) -m pip install -e ".[dev]"
+	cd apps/web && npm ci
 
 # ─── Docker Compose ────────────────────────────────────────────────────────────
 dev:
 	docker compose up --build -d
 	$(info )
 	$(info Services:)
-	$(info   Neo4j Browser  -> http://localhost:7474)
+	$(info   Next.js app    -> http://localhost:3001)
 	$(info   FastAPI docs   -> http://localhost:8000/docs)
-	$(info   Next.js app    -> http://localhost:3000)
+	$(info   Neo4j Browser  -> http://localhost:7476  (bolt://localhost:7688))
 	$(info   Airflow UI     -> http://localhost:8080  (admin / admin))
+	$(info   Grafana        -> http://localhost:3002)
 
 dev-down:
 	docker compose down -v
@@ -45,24 +70,32 @@ dev-down:
 dev-logs:
 	docker compose logs -f
 
-# ─── Testing ───────────────────────────────────────────────────────────────────
-test:
-	docker compose run --rm api pytest tests/ simulation/tests/ -v --cov --cov-report=term-missing
+# ─── Testing (host, same as CI) ────────────────────────────────────────────────
+test: test-python
 
 test-python:
-	docker compose run --rm api pytest tests/ simulation/tests/ -v
+	$(PYTHON) -m pytest tests/ simulation/tests/
+
+test-graph:
+ifndef NEO4J_URI
+	$(error Set NEO4J_URI, e.g. NEO4J_URI=bolt://localhost:7688 make test-graph)
+endif
+	$(PYTHON) -m pytest tests/graph tests/telemetry
 
 test-web:
-	docker compose run --rm web npm test
+	cd apps/web && npm test
 
 # ─── Linting ───────────────────────────────────────────────────────────────────
 lint: lint-python lint-web
 
 lint-python:
-	docker compose run --rm api ruff check apps/api simulation pipelines
+	ruff check $(PY_SRC)
 
 lint-web:
-	docker compose run --rm web npm run lint
+	cd apps/web && npm run lint
+
+typecheck:
+	cd apps/web && npx tsc --noEmit
 
 # ─── Graph schema + seeding ────────────────────────────────────────────────────
 graph-migrate:
@@ -71,9 +104,12 @@ graph-migrate:
 graph-seed: graph-migrate
 	docker compose run --rm api python -m simulation.scripts.seed_graph
 
-# ─── Simulation CLI ────────────────────────────────────────────────────────────
-sim-run:
-	docker compose run --rm api python -m simulation.scripts.run_sim
+# ─── Predictive validation (ADR-019) ───────────────────────────────────────────
+validate:
+	$(PYTHON) -m validation.run --synthetic --out validation-reports
+
+validate-gate:
+	$(PYTHON) -m pytest tests/validation/test_backtest.py -k TestGate
 
 # ─── Airflow DAG testing ────────────────────────────────────────────────────────
 dag-test:

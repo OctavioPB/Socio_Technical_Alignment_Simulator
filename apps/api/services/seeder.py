@@ -122,10 +122,28 @@ def _generate_edges(
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
+#
+# Every function is scoped to one tenant (ADR-005): it writes, counts or deletes
+# only nodes whose ``org_id`` is the caller's, and only that tenant's Redis keys.
 
 
-async def seed_graph(driver: AsyncDriver) -> dict:
-    """Seed synthetic team data into Neo4j. Idempotent via MERGE.
+def _escape_glob(value: str) -> str:
+    """Escape Redis glob metacharacters so a tenant id is matched literally."""
+    return "".join(f"\\{ch}" if ch in "*?[]\\" else ch for ch in value)
+
+
+def tenant_key_patterns(org_id: str) -> list[str]:
+    """Redis key patterns holding data of ``org_id`` (see simulation_engine, candidates)."""
+    t = _escape_glob(org_id)
+    return [f"stas:sim:{t}:*", f"stas:candidate:{t}:*", f"stas:candidate_ids:{t}"]
+
+
+async def seed_graph(driver: AsyncDriver, org_id: str) -> dict:
+    """Seed synthetic team data into the caller's tenant. Idempotent via MERGE.
+
+    Engineer ids are global (unique constraint), so demo engineers that belong to
+    another tenant make the seed fail instead of being taken over.  Demo nodes left
+    without any ``org_id`` by engine versions before ADR-005 are adopted.
 
     Returns a summary dict with counts of what was written.
     """
@@ -141,16 +159,20 @@ async def seed_graph(driver: AsyncDriver) -> dict:
         all_edges.extend(_generate_edges(team["engineers"], rng))
 
     async with driver.session() as session:
+        await session.run(
+            "MATCH (e:Engineer) WHERE e.id IN $ids AND e.org_id IS NULL SET e.org_id = $org_id",
+            {"ids": [e["id"] for e in all_engineers], "org_id": org_id},
+        )
         for eng in all_engineers:
             await session.run(
                 """
-                MERGE (e:Engineer {id: $id})
+                MERGE (e:Engineer {id: $id, org_id: $org_id})
                 SET e.name = $name,
                     e.skills = $skills,
                     e.seniority = $seniority,
                     e.team = $team
                 """,
-                eng,
+                {**eng, "org_id": org_id},
             )
             logger.debug("Seeded engineer %s (%s)", eng["id"], eng["name"])
 
@@ -160,16 +182,25 @@ async def seed_graph(driver: AsyncDriver) -> dict:
                 continue
             await session.run(
                 f"""
-                MATCH (s:Engineer {{id: $src_id}}), (t:Engineer {{id: $tgt_id}})
+                MATCH (s:Engineer {{id: $src_id, org_id: $org_id}}),
+                      (t:Engineer {{id: $tgt_id, org_id: $org_id}})
                 MERGE (s)-[r:{rel_type}]->(t)
-                SET r.weight = $weight
+                SET r.count = $weight + coalesce(r.count, 0) - coalesce(r.baseline_count, 0)
+                SET r.baseline_count = $weight,
+                    r.baseline_valid_from = coalesce(r.baseline_valid_from, datetime()),
+                    r.valid_from = coalesce(r.valid_from, datetime()),
+                    r.recorded_at = datetime(),
+                    r.origin = coalesce(r.origin, 'seed')
+                SET r.weight = r.count
                 """,
-                {"src_id": src_id, "tgt_id": tgt_id, "weight": weight},
+                {"src_id": src_id, "tgt_id": tgt_id, "weight": weight, "org_id": org_id},
             )
 
     logger.info(
-        "Seed complete — %d engineers, %d edges, %d teams",
-        len(all_engineers), len(all_edges), len(_TEAMS),
+        "Seed complete: %d engineers, %d edges across %d teams",
+        len(all_engineers),
+        len(all_edges),
+        len(_TEAMS),
     )
     return {
         "teams": [t["id"] for t in _TEAMS],
@@ -178,53 +209,93 @@ async def seed_graph(driver: AsyncDriver) -> dict:
     }
 
 
-async def clear_graph(driver: AsyncDriver) -> dict:
-    """Delete all nodes and relationships. Returns counts of what was removed."""
+async def clear_graph(driver: AsyncDriver, org_id: str, team_id: str | None = None) -> dict:
+    """Delete the tenant's nodes (all, or one team's engineers) and their relationships.
+
+    Returns counts of what was removed.  Nodes of other tenants are never touched.
+    """
+    if team_id is None:
+        match, params = "MATCH (n) WHERE n.org_id = $org_id", {"org_id": org_id}
+    else:
+        match = "MATCH (n:Engineer {org_id: $org_id, team: $team_id})"
+        params = {"org_id": org_id, "team_id": team_id}
+
     async with driver.session() as session:
-        r = await session.run("MATCH (n) RETURN count(n) AS n")
-        node_count = (await r.single() or {"n": 0})["n"]
+        r = await session.run(
+            f"""
+            {match}
+            OPTIONAL MATCH (n)-[rel]-()
+            RETURN count(DISTINCT n) AS nodes, count(DISTINCT rel) AS edges
+            """,
+            params,
+        )
+        record = await r.single()
+        node_count = record["nodes"] if record else 0
+        edge_count = record["edges"] if record else 0
 
-        r = await session.run("MATCH ()-[r]->() RETURN count(r) AS n")
-        edge_count = (await r.single() or {"n": 0})["n"]
-
-        await session.run("MATCH (n) DETACH DELETE n")
+        await session.run(f"{match} DETACH DELETE n", params)
 
     logger.info("Graph cleared — deleted %d nodes, %d edges", node_count, edge_count)
     return {"nodes_deleted": node_count, "edges_deleted": edge_count}
 
 
-async def clear_redis(redis_url: str) -> dict:
-    """Flush all stas:* keys from Redis. Returns count of deleted keys."""
+async def _scan_tenant_keys(client, org_id: str) -> list[str]:  # type: ignore[no-untyped-def]
+    keys: list[str] = []
+    for pattern in tenant_key_patterns(org_id):
+        async for key in client.scan_iter(match=pattern, count=500):
+            keys.append(key)
+    return keys
+
+
+async def clear_redis(redis_url: str, org_id: str) -> dict:
+    """Delete the tenant's cached results and candidate profiles from Redis.
+
+    Shared report tokens (``stas:report:*``) are not tenant-indexed and expire on
+    their own after 7 days.
+    """
     try:
         import redis.asyncio as aioredis  # type: ignore[import]
 
         client = aioredis.from_url(redis_url, decode_responses=True)
         await client.ping()
-        keys: list[str] = await client.keys("stas:*")
+        keys = await _scan_tenant_keys(client, org_id)
         deleted = 0
         if keys:
             deleted = await client.delete(*keys)
         await client.aclose()
-        logger.info("Redis cleared — deleted %d stas:* keys", deleted)
+        logger.info("Redis cleared — deleted %d tenant keys", deleted)
         return {"keys_deleted": deleted}
     except Exception as exc:
         logger.warning("Redis clear failed: %s", exc)
         raise RuntimeError(f"Redis unavailable: {exc}") from exc
 
 
-async def get_graph_stats(driver: AsyncDriver, redis_url: str) -> dict:
-    """Return current graph + cache statistics."""
+async def get_graph_stats(driver: AsyncDriver, redis_url: str, org_id: str) -> dict:
+    """Return the tenant's graph + cache statistics."""
     async with driver.session() as session:
-        r = await session.run("MATCH (e:Engineer) RETURN count(e) AS n")
-        engineers = (await r.single() or {"n": 0})["n"]
+        r = await session.run(
+            """
+            MATCH (e:Engineer {org_id: $org_id})
+            RETURN count(e) AS engineers, count(DISTINCT e.team) AS teams
+            """,
+            {"org_id": org_id},
+        )
+        rec = await r.single()
+        engineers = rec["engineers"] if rec else 0
+        teams = rec["teams"] if rec else 0
 
-        r = await session.run("MATCH (e:Engineer) RETURN count(DISTINCT e.team) AS n")
-        teams = (await r.single() or {"n": 0})["n"]
-
-        r = await session.run("MATCH (c:Candidate) RETURN count(c) AS n")
+        r = await session.run(
+            "MATCH (c:Candidate {org_id: $org_id}) RETURN count(c) AS n", {"org_id": org_id}
+        )
         candidates = (await r.single() or {"n": 0})["n"]
 
-        r = await session.run("MATCH ()-[rel]->() RETURN count(rel) AS n")
+        r = await session.run(
+            """
+            MATCH (s {org_id: $org_id})-[rel]->(t {org_id: $org_id})
+            RETURN count(rel) AS n
+            """,
+            {"org_id": org_id},
+        )
         edges = (await r.single() or {"n": 0})["n"]
 
     redis_keys = -1
@@ -233,8 +304,7 @@ async def get_graph_stats(driver: AsyncDriver, redis_url: str) -> dict:
 
         client = aioredis.from_url(redis_url, decode_responses=True)
         await client.ping()
-        keys: list[str] = await client.keys("stas:*")
-        redis_keys = len(keys)
+        redis_keys = len(await _scan_tenant_keys(client, org_id))
         await client.aclose()
     except Exception:
         pass

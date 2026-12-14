@@ -1,0 +1,281 @@
+{
+  "manifest": {
+    "bootstrap": {
+      "n": 200,
+      "seed": 0
+    },
+    "data_source": "synthetic",
+    "engine": {
+      "coefficients": {
+        "help": 1.0,
+        "pair": 2.0,
+        "review": 1.0
+      },
+      "tau_days": {
+        "dependency": 90.0,
+        "help": 90.0,
+        "pair": 90.0,
+        "review": 90.0
+      }
+    },
+    "engine_version": "2.3.0",
+    "gate_config": {
+      "effect": 2.5,
+      "n_boot": 200,
+      "n_hires": 60,
+      "n_iterations": 100,
+      "seed": 0
+    },
+    "milestones_days": [
+      30,
+      60,
+      90
+    ],
+    "n_iterations": 100,
+    "ramp_fraction_of_team_median": 1.0,
+    "seed": 0,
+    "validation_version": "1.0.0"
+  },
+  "metrics": {
+    "closeness": {
+      "day_30": {
+        "calibration": {
+          "intercept_in_the_large": -0.063207,
+          "slope": 0.91512
+        },
+        "interval_coverage_p5_p95": 0.633333,
+        "pearson": {
+          "ci_95": [
+            0.327219,
+            0.695705
+          ],
+          "n": 60,
+          "value": 0.536565
+        },
+        "spearman": {
+          "ci_95": [
+            0.485879,
+            0.802586
+          ],
+          "n": 60,
+          "value": 0.674114
+        }
+      },
+      "day_60": {
+        "calibration": {
+          "intercept_in_the_large": 0.00315,
+          "slope": 1.27345
+        },
+        "interval_coverage_p5_p95": 0.766667,
+        "pearson": {
+          "ci_95": [
+            0.361306,
+            0.715129
+          ],
+          "n": 60,
+          "value": 0.563533
+        },
+        "spearman": {
+          "ci_95": [
+            0.526369,
+            0.822693
+          ],
+          "n": 60,
+          "value": 0.703957
+        }
+      },
+      "day_90": {
+        "calibration": {
+          "intercept_in_the_large": 0.045955,
+          "slope": 1.506248
+        },
+        "interval_coverage_p5_p95": 0.483333,
+        "pearson": {
+          "ci_95": [
+            0.366849,
+            0.718237
+          ],
+          "n": 60,
+          "value": 0.567878
+        },
+        "spearman": {
+          "ci_95": [
+            0.533026,
+            0.825913
+          ],
+          "n": 60,
+          "value": 0.708792
+        }
+      },
+      "isotonic_map_day_90": {
+        "x": [
+          0.179704,
+          0.265879,
+          0.267733,
+          0.28284,
+          0.286595,
+          0.302901,
+          0.305225,
+          0.313309,
+          0.314081,
+          0.323115,
+          0.324593,
+          0.326496,
+          0.328188,
+          0.355879,
+          0.360507,
+          0.365421,
+          0.380588,
+          0.409463,
+          0.410069,
+          0.423771
+        ],
+        "y": [
+          0.25604,
+          0.25604,
+          0.270668,
+          0.270668,
+          0.303818,
+          0.303818,
+          0.350305,
+          0.350305,
+          0.382826,
+          0.382826,
+          0.408657,
+          0.408657,
+          0.426272,
+          0.426272,
+          0.458673,
+          0.458673,
+          0.468938,
+          0.496916,
+          0.496916,
+          0.500547
+        ]
+      },
+      "team_baseline_day_90": {
+        "baseline": "mean closeness of the team at t0 (no candidate information)",
+        "delta_r2_stas_over_baseline": {
+          "ci_95": [
+            0.104764,
+            0.481047
+          ],
+          "n": 60,
+          "value": 0.261159
+        },
+        "spearman_baseline": {
+          "ci_95": [
+            0.022778,
+            0.502063
+          ],
+          "n": 60,
+          "value": 0.27976
+        }
+      }
+    },
+    "edges": {
+      "average_precision": {
+        "ci_95": [
+          0.652984,
+          0.793446
+        ],
+        "n": 60,
+        "value": 0.723641
+      },
+      "base_rate": 0.353057,
+      "brier": {
+        "ci_95": [
+          0.193576,
+          0.22991
+        ],
+        "n": 60,
+        "value": 0.209283
+      },
+      "n_pairs": 507,
+      "roc_auc": {
+        "ci_95": [
+          0.776756,
+          0.847051
+        ],
+        "n": 60,
+        "value": 0.814902
+      }
+    },
+    "incremental_validity": {
+      "available": true,
+      "delta_r2_over_interview": {
+        "ci_95": [
+          0.063472,
+          0.335034
+        ],
+        "n": 60,
+        "value": 0.168726
+      },
+      "outcome": "observed closeness at +90 d"
+    },
+    "power": {
+      "n_required_80pct": 194,
+      "n_with_outcome": 60,
+      "power_at_target_r": 0.3341,
+      "target_r": 0.2
+    },
+    "profiles_current_not_at_hire": 0,
+    "reliability": {
+      "icc_2_1": {
+        "ci_95": [
+          0.98605,
+          0.995448
+        ],
+        "n": 60,
+        "value": 0.992124
+      },
+      "metric": "predicted closeness, snapshots one week apart",
+      "spearman": {
+        "ci_95": [
+          0.985796,
+          0.995985
+        ],
+        "n": 60,
+        "value": 0.992442
+      }
+    },
+    "time_to_value": {
+      "cox_log_hr_per_predicted_closeness": {
+        "ci_95": [
+          1.984209,
+          21.237797
+        ],
+        "n": 60,
+        "value": 11.611003
+      },
+      "definition": "first milestone (30/60/90 d) at which the hire's observed closeness reaches ramp_fraction \u00d7 the median closeness of the team at t0; censored otherwise",
+      "km_curve": [
+        [
+          30.0,
+          0.95
+        ],
+        [
+          60.0,
+          0.783333
+        ],
+        [
+          90.0,
+          0.65
+        ]
+      ],
+      "km_median_days": null,
+      "n": 60,
+      "n_events": 21,
+      "spearman_ttv_vs_ramp_days_events_only": {
+        "ci_95": [
+          -0.454045,
+          0.408948
+        ],
+        "n": 21,
+        "value": -0.027711
+      },
+      "survival_model": "cox (one covariate: predicted closeness)"
+    }
+  },
+  "n_folds": 60
+}

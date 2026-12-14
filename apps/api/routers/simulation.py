@@ -2,9 +2,14 @@
 
 POST /simulation/run              — synchronous (≤ 200 nodes, ≤ 1 000 iterations)
 POST /simulation/run-stream       — SSE stream with progress for large runs
+POST /simulation/compare          — paired comparison of 2–5 candidates (ADR-007)
 GET  /simulation/results/{id}     — retrieve a cached result by result_id
 POST /simulation/share/{id}       — create a shareable token for a result
 GET  /simulation/report/{token}   — fetch a shared result by token (no auth)
+
+Auth (ADR-005): ``router`` is mounted with ``require_auth`` in main.py; running
+or sharing a simulation additionally needs the ``recruiter`` role.  The public
+report lives on ``public_router``, the only route here mounted without auth.
 """
 
 from __future__ import annotations
@@ -19,13 +24,23 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from neo4j import AsyncDriver
 
+from apps.api.core.auth import Claims, require_role
 from apps.api.core.config import settings
 from apps.api.core.rate_limit import SIM_RUN_LIMIT, limiter
+from apps.api.services.graph_service import TeamNotFoundError
 from apps.api.services.simulation_engine import SimulationService
-from simulation.models import SimulationRequest, SimulationResult
+from simulation.models import (
+    ComparisonRequest,
+    ComparisonResult,
+    SimulationRequest,
+    SimulationResult,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/simulation", tags=["simulation"])
+public_router = APIRouter(prefix="/simulation", tags=["simulation"])
+
+_RECRUITER = [Depends(require_role("recruiter"))]
 
 _SYNC_NODE_LIMIT = 200
 _SYNC_ITER_LIMIT = 1_000
@@ -38,8 +53,14 @@ def _get_driver(request: Request) -> AsyncDriver:
     return request.app.state.neo4j_driver
 
 
-def _get_service(driver: AsyncDriver = Depends(_get_driver)) -> SimulationService:
-    return SimulationService(driver)
+def _get_service(
+    claims: Claims, driver: AsyncDriver = Depends(_get_driver)
+) -> SimulationService:
+    return SimulationService(driver, claims.tenant_id)
+
+
+def _team_not_found(exc: TeamNotFoundError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -50,6 +71,7 @@ def _get_service(driver: AsyncDriver = Depends(_get_driver)) -> SimulationServic
     response_model=SimulationResult,
     summary="Run a synchronous simulation (small graphs)",
     status_code=status.HTTP_200_OK,
+    dependencies=_RECRUITER,
 )
 @limiter.limit(SIM_RUN_LIMIT)
 async def run_simulation(
@@ -69,18 +91,69 @@ async def run_simulation(
                 f" ({_SYNC_ITER_LIMIT}).  Use /simulation/run-stream instead."
             ),
         )
-    return await service.run(
-        team_id=body.team_id,
-        candidate=body.candidate,
-        n_iterations=body.n_iterations,
-        seed=body.seed,
-    )
+    try:
+        return await service.run(
+            team_id=body.team_id,
+            candidate=body.candidate,
+            n_iterations=body.n_iterations,
+            seed=body.seed,
+            mcse_tolerance=body.mcse_tolerance,
+        )
+    except TeamNotFoundError as exc:
+        raise _team_not_found(exc) from exc
+
+
+@router.post(
+    "/compare",
+    response_model=ComparisonResult,
+    summary="Paired comparison of 2–5 candidates under common random numbers",
+    status_code=status.HTTP_200_OK,
+    dependencies=_RECRUITER,
+)
+@limiter.limit(SIM_RUN_LIMIT)
+async def compare_candidates(
+    request: Request,
+    body: ComparisonRequest,
+    service: SimulationService = Depends(_get_service),
+) -> ComparisonResult:
+    """Simulate each candidate against the same team perturbations.
+
+    Returns each candidate's marginal result plus, for every pair, the distribution
+    of the per-iteration difference and P(A better than B), and P(best) per metric.
+    The work grows linearly with the number of candidates, so the sync iteration
+    limit applies to iterations × candidates.
+    """
+    ids = [c.id for c in body.candidates]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Candidate ids must be unique.",
+        )
+    budget = body.n_iterations * len(body.candidates)
+    if budget > _SYNC_ITER_LIMIT * 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"n_iterations × candidates = {budget} exceeds the sync budget"
+                f" ({_SYNC_ITER_LIMIT * 2})."
+            ),
+        )
+    try:
+        return await service.compare(
+            team_id=body.team_id,
+            candidates=body.candidates,
+            n_iterations=body.n_iterations,
+            seed=body.seed,
+        )
+    except TeamNotFoundError as exc:
+        raise _team_not_found(exc) from exc
 
 
 @router.post(
     "/run-stream",
     summary="Stream a simulation (large graphs / many iterations)",
     response_class=StreamingResponse,
+    dependencies=_RECRUITER,
 )
 @limiter.limit(SIM_RUN_LIMIT)
 async def run_simulation_stream(
@@ -114,8 +187,11 @@ async def run_simulation_stream(
                     n_iterations=body.n_iterations,
                     seed=body.seed,
                     progress_callback=_on_progress,
+                    mcse_tolerance=body.mcse_tolerance,
                 )
                 await queue.put({"type": "result", "data": result.model_dump()})
+            except TeamNotFoundError as exc:
+                await queue.put({"type": "error", "detail": str(exc)})
             except Exception as exc:
                 logger.exception("Simulation stream failed")
                 await queue.put({"type": "error", "detail": str(exc)})
@@ -186,6 +262,7 @@ async def _report_redis():
     response_model=dict[str, str],
     status_code=status.HTTP_201_CREATED,
     summary="Create a shareable token for a simulation result",
+    dependencies=_RECRUITER,
 )
 async def share_result(
     result_id: str,
@@ -218,7 +295,7 @@ async def share_result(
     return {"token": token}
 
 
-@router.get(
+@public_router.get(
     "/report/{token}",
     response_model=SimulationResult,
     summary="Retrieve a shared simulation report by token (no auth required)",

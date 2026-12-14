@@ -1,0 +1,84 @@
+# ADR-011: Confluent-compatible schema registry (Karapace, Apache-2.0).
+# After the first deploy (and after adding a schema version), run once:
+#   kubectl -n stas run schema-bootstrap --rm -it --restart=Never \
+#     --image=ghcr.io/stas/api:<tag> --env=SCHEMA_REGISTRY_URL=http://schema-registry:8081 \
+#     -- python -m pipelines.kafka.registry bootstrap
+# (The Helm chart does this with a post-install/upgrade Job.)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+  namespace: stas
+  labels:
+    app: schema-registry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: schema-registry
+  template:
+    metadata:
+      labels:
+        app: schema-registry
+    spec:
+      containers:
+        - name: karapace
+          image: ghcr.io/aiven-open/karapace:6.2.4
+          command: ["python3", "-m", "karapace"]
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            - name: KARAPACE_HOST
+              value: "0.0.0.0"
+            - name: KARAPACE_PORT
+              value: "8081"
+            - name: KARAPACE_ADVERTISED_HOSTNAME
+              value: "schema-registry.stas.svc.cluster.local"
+            - name: KARAPACE_BOOTSTRAP_URI
+              value: "kafka.stas.svc.cluster.local:9092"
+            - name: KARAPACE_TOPIC_NAME
+              value: "_schemas"
+            - name: KARAPACE_COMPATIBILITY
+              value: "BACKWARD_TRANSITIVE"
+            - name: KARAPACE_LOG_LEVEL
+              value: "INFO"
+          readinessProbe:
+            httpGet:
+              path: /subjects
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /subjects
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+  namespace: stas
+  labels:
+    app: schema-registry
+spec:
+  selector:
+    app: schema-registry
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+  type: ClusterIP

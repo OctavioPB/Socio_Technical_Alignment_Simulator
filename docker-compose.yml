@@ -17,11 +17,18 @@ x-airflow-common: &airflow-common
     NEO4J_URI: bolt://neo4j:7687
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     # Install STAS runtime deps into the Airflow image at startup
-    _PIP_ADDITIONAL_REQUIREMENTS: "neo4j>=5.19 aiokafka>=0.11 networkx>=3.3"
+    # scipy/numpy/pydantic-settings: the ADR-019 validation backtest (stas_validation)
+    _PIP_ADDITIONAL_REQUIREMENTS: "neo4j>=5.19 aiokafka>=0.11 networkx>=3.3 scipy>=1.13 numpy>=1.26,<2 pydantic>=2.7 pydantic-settings>=2.2"
   volumes:
     - ./pipelines/airflow/dags:/opt/airflow/dags
     - ./pipelines/airflow/operators:/opt/airflow/plugins
+    # ADR-019: STAS source for `python -m validation.run` (read-only)
+    - ./simulation:/opt/airflow/stas/simulation:ro
+    - ./validation:/opt/airflow/stas/validation:ro
+    - ./apps:/opt/airflow/stas/apps:ro
     - airflow-logs:/opt/airflow/logs
+    # ADR-008: immutable Parquet graph snapshots (24-month retention)
+    - airflow-snapshots:/opt/airflow/snapshots
   depends_on:
     postgres:
       condition: service_healthy
@@ -82,6 +89,50 @@ services:
       timeout: 10s
       retries: 10
       start_period: 30s
+    networks:
+      - stas-net
+
+  # ─── Schema registry (ADR-011) ────────────────────────────────────────────
+  # Karapace: Apache-2.0, Confluent-compatible API. Schemas live in the _schemas topic.
+  schema-registry:
+    image: ghcr.io/aiven-open/karapace:6.2.4
+    command: ["python3", "-m", "karapace"]
+    environment:
+      KARAPACE_HOST: 0.0.0.0
+      KARAPACE_PORT: "8081"
+      KARAPACE_ADVERTISED_HOSTNAME: schema-registry
+      KARAPACE_BOOTSTRAP_URI: kafka:9092
+      KARAPACE_TOPIC_NAME: _schemas
+      KARAPACE_COMPATIBILITY: BACKWARD_TRANSITIVE   # default for new subjects
+      KARAPACE_LOG_LEVEL: INFO
+    ports:
+      - "8081:8081"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/subjects')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - stas-net
+
+  # One-shot: BACKWARD_TRANSITIVE per subject + register every historical schema version
+  schema-registry-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    command: python -m pipelines.kafka.registry bootstrap
+    environment:
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    volumes:
+      - ./pipelines:/app/pipelines
+    depends_on:
+      schema-registry:
+        condition: service_healthy
+    restart: "no"
     networks:
       - stas-net
 
@@ -174,6 +225,7 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       REDIS_URL: redis://redis:6379
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
     ports:
       - "8000:8000"
     volumes:
@@ -185,6 +237,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      schema-registry-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
       interval: 15s
@@ -204,6 +258,7 @@ services:
     environment:
       NEO4J_URI: bolt://neo4j:7687
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
       METRICS_PORT: "9090"
     ports:
       - "9090:9090"   # Prometheus metrics
@@ -215,6 +270,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      schema-registry-init:
+        condition: service_completed_successfully
     restart: on-failure
     networks:
       - stas-net
@@ -284,5 +341,6 @@ volumes:
   postgres-data:
   redis-data:
   airflow-logs:
+  airflow-snapshots:
   prometheus-data:
   grafana-data:
