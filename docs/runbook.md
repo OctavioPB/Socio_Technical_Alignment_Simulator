@@ -145,6 +145,12 @@ kubectl rollout restart deployment/redis -n stas
 
 ### Symptoms
 - Frontend: "Extraction failed. Try again." after 30s
+- `POST /candidates/extract` status:
+  - **422** with `detail.reason`: the model refused (`detail.category` set), its answer was cut
+    off, or it failed validation. Not an outage; nothing to retry blindly;
+  - **503** "configured NLP model is unavailable": `NLP_MODEL_ID` is retired or wrong. The weekly
+    `model-liveness` job in `security.yml` should have caught it first;
+  - **429** / **502**: Claude rate limit / upstream API error.
 - API logs: `anthropic.APIError` or `anthropic.RateLimitError`
 - Grafana: `stas_nlp_extraction_latency_seconds p99` spiking
 
@@ -162,7 +168,14 @@ kubectl set env deployment/stas-api -n stas LOG_LEVEL=INFO
 
 ### Immediate Remediation
 - If `RateLimitError`: wait for Anthropic rate limit window (usually 60s). The semaphore(5) prevents thundering herd.
-- If `APIError` / model unavailable: check [Anthropic status page](https://status.anthropic.com). No action needed — requests will fail gracefully with user-facing error.
+- If `APIError`: check [Anthropic status page](https://status.anthropic.com). No action needed — requests will fail gracefully with user-facing error.
+- If the model is unavailable (503 above): set `NLP_MODEL_ID` to a current model, update
+  CLAUDE.md in the same PR, and redeploy (ADR-013). Cached profiles are keyed by model, so the
+  next extraction of each candidate re-runs on the new model.
+- To re-extract many candidates cheaply, trigger `stas_candidate_profile_extract` with
+  `{"candidates": [{"candidate_id": "...", "github_url": "..."}, ...]}`: it uses the Batches API.
+- Cache check: the API logs `Claude usage: ... cache_read=N`. `cache_read=0` on every call means
+  something in the system prompt changed per request.
 
 ### Root Cause Fix
 - Persistent rate limits: reduce semaphore from 5 → 2 (`_SEMAPHORE = asyncio.Semaphore(2)` in `nlp_agent.py`)

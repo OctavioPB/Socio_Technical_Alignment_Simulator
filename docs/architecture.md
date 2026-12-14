@@ -46,7 +46,7 @@ the maths is in [math/closeness_centrality.tex](math/closeness_centrality.tex).
 │ · admin              │               └──────────────────────────────┘
 └──────┬───────────────┘
        │ Redis: results 24 h, profiles 7 d, shared reports 7 d (tenant-keyed)
-       │ Claude API: candidate skill extraction (tool use)
+       │ Claude API: candidate skill extraction (structured output)
 ```
 
 ## Request path: evaluating a candidate
@@ -71,7 +71,7 @@ the maths is in [math/closeness_centrality.tex](math/closeness_centrality.tex).
 | DAG | Schedule | What it does |
 |---|---|---|
 | `stas_graph_rebuild` | nightly 02:00 | Checks recently updated edges, takes an atomic centrality snapshot (Parquet), alerts on a > 15 % topology change. |
-| `stas_candidate_profile_extract` | on demand | Candidate extraction pipeline. |
+| `stas_candidate_profile_extract` | on demand | Candidate extraction through the Claude Message Batches API (ADR-013). |
 | `stas_telemetry_health` | hourly | Consumer lag and DLQ checks. |
 | `stas_hire_cohort` | Mondays 03:00 | Records each new hire's closeness at +30/60/90/180/365 days (ADR-008). |
 | `stas_validation` | 1st of month 05:00 | Backtests the engine against past hires and stores a report (ADR-019). |

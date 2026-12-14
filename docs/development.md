@@ -96,7 +96,7 @@ docker rm -f stas-test-neo4j
 docker run --rm -v "$PWD:/opt/airflow/repo:ro" -w /opt/airflow/repo --entrypoint bash \
   apache/airflow:2.8.0-python3.11 -c '
   pip install -q "neo4j>=5.19" "aiokafka>=0.11" "networkx>=3.3" "scipy>=1.13" "numpy>=1.26,<2" \
-    "pydantic>=2.7" "pydantic-settings>=2.2" fastavro pytest pytest-asyncio pytest-mock
+    "pydantic>=2.7" "pydantic-settings>=2.2" "anthropic>=0.96,<1" fastavro pytest pytest-asyncio pytest-mock
   airflow db migrate >/dev/null && PYTHONPATH=. python -m pytest tests/airflow -p no:cacheprovider'
 ```
 

@@ -7,9 +7,8 @@ redis.asyncio so tests run without live external dependencies.
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -19,9 +18,10 @@ from apps.api.models.graph_models import (
     SkillWithProficiency,
 )
 from apps.api.services.nlp_agent import (
-    CANDIDATE_EXTRACTION_PROMPT,
-    _EXTRACT_TOOL,
     _KNOWN_SKILLS,
+    CANDIDATE_EXTRACTION_PROMPT,
+    OUTPUT_SCHEMA,
+    ExtractionOutput,
     _make_cache_key,
     extract_candidate_profile,
 )
@@ -56,15 +56,7 @@ _TOOL_INPUT: dict = {
 }
 
 
-def _make_mock_claude_response(tool_input: dict) -> MagicMock:
-    """Build a mock Anthropic response object with a single tool_use block."""
-    tool_block = MagicMock()
-    tool_block.type = "tool_use"
-    tool_block.input = tool_input
-
-    response = MagicMock()
-    response.content = [tool_block]
-    return response
+_OUTPUT = ExtractionOutput.model_validate(_TOOL_INPUT)
 
 
 @pytest.fixture
@@ -128,12 +120,10 @@ def mock_redis_hit(mocker):
 @pytest.mark.asyncio
 async def test_extract_returns_candidate_profile(mocker, mock_github, mock_redis_miss):
     """Happy path: Claude returns valid tool input → CandidateProfile built."""
-    mock_response = _make_mock_claude_response(_TOOL_INPUT)
-
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -148,7 +138,7 @@ async def test_skills_extracted_correctly(mocker, mock_github, mock_redis_miss):
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -165,7 +155,7 @@ async def test_collaboration_vector_range(mocker, mock_github, mock_redis_miss):
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -181,7 +171,7 @@ async def test_collaboration_vector_as_list_length(mocker, mock_github, mock_red
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -193,7 +183,7 @@ async def test_domain_expertise_non_empty(mocker, mock_github, mock_redis_miss):
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -212,7 +202,7 @@ async def test_graph_position_valid_value(mocker, mock_github, mock_redis_miss):
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -246,9 +236,9 @@ async def test_transcript_included_in_request(mocker, mock_github, mock_redis_mi
     transcript = "Candidate discussed distributed systems and mentoring junior engineers."
     captured: list[str] = []
 
-    async def _capture_call(user_content: str) -> dict:
+    async def _capture_call(user_content: str) -> ExtractionOutput:
         captured.append(user_content)
-        return _TOOL_INPUT
+        return _OUTPUT
 
     mocker.patch("apps.api.services.nlp_agent._call_claude", side_effect=_capture_call)
 
@@ -264,7 +254,7 @@ async def test_transcript_hash_set_when_provided(mocker, mock_github, mock_redis
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     transcript = "Some interview content."
@@ -280,7 +270,7 @@ async def test_no_transcript_hash_is_none(mocker, mock_github, mock_redis_miss):
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -292,7 +282,7 @@ async def test_to_candidate_insert_strips_proficiency(mocker, mock_github, mock_
     mocker.patch(
         "apps.api.services.nlp_agent._call_claude",
         new_callable=AsyncMock,
-        return_value=_TOOL_INPUT,
+        return_value=_OUTPUT,
     )
 
     profile = await extract_candidate_profile(_GITHUB_URL, _CANDIDATE_ID)
@@ -304,10 +294,10 @@ async def test_to_candidate_insert_strips_proficiency(mocker, mock_github, mock_
     assert len(insert.collaboration_vector) == 5
 
 
-# ── Tool definition tests ──────────────────────────────────────────────────────
+# ── Output schema tests ──────────────────────────────────────────────────────
 
-def test_extract_tool_has_required_fields():
-    schema = _EXTRACT_TOOL["input_schema"]
+def test_output_schema_has_required_fields():
+    schema = OUTPUT_SCHEMA
     required = set(schema["required"])
     assert "skills" in required
     assert "collaboration_vector" in required
@@ -316,8 +306,8 @@ def test_extract_tool_has_required_fields():
     assert "extraction_summary" in required
 
 
-def test_extract_tool_collab_vector_has_five_dims():
-    cv_props = _EXTRACT_TOOL["input_schema"]["properties"]["collaboration_vector"]["properties"]
+def test_output_schema_collab_vector_has_five_dims():
+    cv_props = OUTPUT_SCHEMA["properties"]["collaboration_vector"]["properties"]
     assert set(cv_props.keys()) == {
         "async_preference",
         "pr_review_depth",
@@ -328,9 +318,7 @@ def test_extract_tool_collab_vector_has_five_dims():
 
 
 def test_graph_position_enum_matches_model():
-    tool_enum = set(
-        _EXTRACT_TOOL["input_schema"]["properties"]["graph_position_estimate"]["enum"]
-    )
+    tool_enum = set(OUTPUT_SCHEMA["properties"]["graph_position_estimate"]["enum"])
     model_enum = {
         "knowledge hub",
         "cross-team connector",
@@ -387,8 +375,9 @@ def test_system_prompt_non_empty():
     assert len(CANDIDATE_EXTRACTION_PROMPT) > 200
 
 
-def test_system_prompt_references_tool():
-    assert "extract_candidate_profile" in CANDIDATE_EXTRACTION_PROMPT
+def test_system_prompt_has_no_forced_tool_instruction():
+    """ADR-013: no tool is forced any more; the prompt must not ask for one."""
+    assert "extract_candidate_profile tool" not in CANDIDATE_EXTRACTION_PROMPT
 
 
 def test_system_prompt_covers_all_collab_dims():

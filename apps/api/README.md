@@ -38,8 +38,9 @@ uvicorn apps.api.main:app --reload --port 8000     # from the repo root
 - Every query goes through `GraphService(driver, org_id)`. Another tenant's resource is a
   **404**, never a 403. Redis keys include the tenant.
 - Destructive admin calls require `X-Confirm-Destructive: <team_id|all>`.
-- The NLP model ID is pinned in `services/nlp_agent.py` and documented in `CLAUDE.md`. Change
-  both together.
+- The NLP model ID is `NLP_MODEL_ID` (`core/config.py`) and is documented in `CLAUDE.md`.
+  Change both together (ADR-013). Extraction failures the client can act on (a refusal, an
+  invalid or truncated answer, a bad URL) are HTTP 422 with a `reason`, never a 500.
 
 Tests: `pytest tests/` (the API tests use `httpx.AsyncClient`; graph tests need Neo4j, see
 [docs/development.md](../../docs/development.md)).

@@ -88,3 +88,32 @@ jobs:
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high
+
+  # ─── Pinned NLP model still answers (ADR-013, weekly + manual) ──────────────
+  model-liveness:
+    name: Model liveness
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for API key
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          echo "present=$HAS_KEY" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::ANTHROPIC_API_KEY secret not set; skipping the model-liveness check."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.key.outputs.present == 'true'
+        with:
+          python-version: "3.11"
+      - name: One tiny call with the pinned model
+        if: steps.key.outputs.present == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          pip install "anthropic>=0.96,<1" "pydantic-settings>=2.2"
+          python scripts/model_liveness.py

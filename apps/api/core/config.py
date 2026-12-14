@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +37,12 @@ class Settings(BaseSettings):
 
     # ── Anthropic ─────────────────────────────────────────────────────────────
     anthropic_api_key: str = ""
+    # ADR-013 model-pinning policy: change together with CLAUDE.md; the weekly
+    # model-liveness job (security.yml) fails when this model stops answering.
+    nlp_model_id: str = "claude-opus-5-5"
+    nlp_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # Server-side refusal fallbacks on interactive calls (not available in batches).
+    nlp_fallbacks: bool = True
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:3001"]
