@@ -23,7 +23,7 @@ from apps.api.core.auth import Claims, require_role
 from apps.api.core.config import settings
 from apps.api.core.rate_limit import EXTRACT_LIMIT, limiter
 from apps.api.models.graph_models import CandidateProfile
-from apps.api.services.nlp_agent import extract_candidate_profile
+from apps.api.services.nlp_agent import ExtractionError, extract_candidate_profile
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/candidates", tags=["candidates"])
@@ -88,22 +88,57 @@ async def extract(request: Request, body: ExtractRequest, claims: Claims) -> Can
             candidate_id=body.candidate_id,
             transcript=body.transcript,
         )
+    except ExtractionError as exc:
+        # ADR-013: refusal, truncated or invalid answer — a client-visible 422, never a 500.
+        detail: dict[str, str] = {"reason": exc.reason}
+        if exc.category:
+            detail["category"] = exc.category
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail
+        ) from None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"reason": str(exc)},
+        ) from None
     except _anthropic.AuthenticationError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Anthropic API key is missing or invalid. Set ANTHROPIC_API_KEY in .env.",
         ) from None
-    except _anthropic.APIError as exc:
+    except _anthropic.NotFoundError:
+        logger.error("NLP model %s not found — retired or misconfigured", settings.nlp_model_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The configured NLP model is unavailable. Check NLP_MODEL_ID (ADR-013).",
+        ) from None
+    except _anthropic.RateLimitError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Claude API rate limit reached. Retry later.",
+        ) from None
+    except _anthropic.APIConnectionError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not reach the Claude API.",
+        ) from None
+    except _anthropic.APIStatusError as exc:
+        logger.error("Claude API returned HTTP %s", exc.status_code)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Claude API error: {exc}",
-        ) from exc
-    except Exception as exc:
+            detail=f"Claude API error (HTTP {exc.status_code}).",
+        ) from None
+    except _anthropic.APIError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Claude API error.",
+        ) from None
+    except Exception:
         logger.exception("Unexpected error during candidate extraction")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Extraction failed: {exc}",
-        ) from exc
+            detail="Extraction failed.",
+        ) from None
 
     # Persist profile for later retrieval by candidate_id
     client = await _redis()

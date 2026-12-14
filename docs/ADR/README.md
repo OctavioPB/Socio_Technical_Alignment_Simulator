@@ -14,7 +14,7 @@
 | [010](ADR-010-metric-suite-revision.md) | Brokerage, robustness, truck factor, socio-technical congruence | Accepted | WS3 |
 | [011](ADR-011-avro-schema-registry.md) | Schema Registry, BACKWARD_TRANSITIVE | Accepted | WS2 |
 | [012](ADR-012-learned-candidate-edge-predictor.md) | Learned candidate edge predictor | Proposed | WS4 |
-| [013](ADR-013-nlp-agent-migration-and-skill-linking.md) | NLP agent migration, model pinning, taxonomy-linked skills | Proposed | WS4 |
+| [013](ADR-013-nlp-agent-migration-and-skill-linking.md) | NLP agent migration, model pinning, taxonomy-linked skills | Accepted (steps 1–2) | WS4 |
 | [014](ADR-014-async-simulation-workers-and-run-manifest.md) | Async workers, vectorised kernels, run manifests | Proposed | WS5 |
 | [015](ADR-015-ai-use-boundaries.md) | AI use boundaries (prohibited / out-of-score) | Proposed | WS6 |
 | [016](ADR-016-privacy-by-design.md) | Privacy by design for workplace telemetry | Proposed | WS6 |

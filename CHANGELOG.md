@@ -14,6 +14,9 @@ There are two version numbers:
 The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
 
 ### Added
+- **Weekly model-liveness check (ADR-013).** A `security.yml` job makes one tiny call with
+  `NLP_MODEL_ID` (`scripts/model_liveness.py`) and fails when the model no longer answers. It
+  skips with a notice when the `ANTHROPIC_API_KEY` secret is not set.
 - **Predictive validation (ADR-019).**
   - The `validation/` package:
     - temporal backtest of past hires, with an automated leakage check;
@@ -61,7 +64,27 @@ The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
 - Contributor documentation: `CONTRIBUTING.md`, `SECURITY.md`, a docs index, a development
   guide, an architecture overview and per-module READMEs.
 
+### Fixed
+- **Candidate extraction works again (ADR-013).** It called `claude-sonnet-4-20250514`, retired on
+  2026-06-15, with a forced `tool_choice` that current models reject.
+  - The model is `NLP_MODEL_ID` (default `claude-opus-5-5`), with `NLP_EFFORT` (default `medium`).
+  - Structured outputs (`output_config.format`) replace forced tool use; answers are validated
+    with Pydantic.
+  - A refusal, a truncated or an invalid answer, or an unparsable GitHub URL is HTTP 422 with a
+    `reason` (and the refusal `category`), never a 500. A retired model is a 503, a Claude rate
+    limit a 429. Error responses no longer echo exception text.
+  - Interactive calls opt into server-side refusal fallbacks (`NLP_FALLBACKS`).
+- The extraction DAG imported the API code from a path that does not exist in the Airflow
+  container, so it always fell back to static skills. It now uses the `/opt/airflow/stas` mount.
+
 ### Changed
+- Candidate extraction caches its system prompt and skill vocabulary (prompt caching).
+- `stas_candidate_profile_extract` accepts a `candidates` list and runs all extractions in one
+  Message Batches API call (about half the price); the interactive endpoint stays synchronous.
+- The NLP profile cache key includes the model, so a model change re-extracts profiles.
+- The `anthropic` SDK floor is 0.96 (below 1.0).
+- The Monte Carlo performance test warms up and keeps the best of three runs; CI allows 3 s
+  (`STAS_PERF_LIMIT_S`) instead of 2 s, since shared runners measured 2.0–2.9 s.
 - `bus_factor` is deprecated in favour of `truck_factor` and `robustness` (ADR-010).
 - Research notes moved to `docs/research/`, and the demo launcher to `scripts/demo.ps1`.
 - `make test` and `make lint` run on the host, as in CI. The old targets ran inside the API

@@ -233,6 +233,13 @@ class TestCandidateProfileExtractDag:
         dag = dagbag.get_dag("stas_candidate_profile_extract")  # type: ignore[attr-defined]
         assert "candidate_id" in dag.params
         assert "github_url" in dag.params
+        assert "candidates" in dag.params  # ADR-013: many candidates per batch
+
+    def test_nlp_task_allows_a_full_batch_window(self, dagbag: object) -> None:
+        dag = dagbag.get_dag("stas_candidate_profile_extract")  # type: ignore[attr-defined]
+        task = dag.get_task("extract_skills_nlp")
+        assert task.execution_timeout is not None
+        assert task.execution_timeout.total_seconds() >= 24 * 3600
 
 
 class TestTelemetryHealthDag:

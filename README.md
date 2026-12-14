@@ -183,7 +183,7 @@ running the Neo4j and Airflow suites locally.
 | API | FastAPI (Python 3.11), SSE, slowapi rate limits, Prometheus, Sentry |
 | Graph store | Neo4j 5.19 Community + GDS |
 | Simulation | NumPy, SciPy, NetworkX; vectorised kernels checked against NetworkX references |
-| NLP | Anthropic Claude API, structured output via tool use |
+| NLP | Anthropic Claude API (`NLP_MODEL_ID`), structured outputs, prompt caching, Message Batches for bulk extraction |
 | Streaming | Apache Kafka 3.7 (KRaft), Avro, Karapace schema registry |
 | Orchestration | Apache Airflow 2.8 |
 | Cache | Redis 7 |
