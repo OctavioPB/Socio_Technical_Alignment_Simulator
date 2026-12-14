@@ -188,6 +188,7 @@ def run_backtest(
     n_boot: int = st.DEFAULT_BOOTSTRAP,
     data_source: str = "unspecified",
     extra_manifest: dict[str, Any] | None = None,
+    compare_edge_models_too: bool = True,
 ) -> BacktestReport:
     """Run ``engine`` on every fold and score its predictions.
 
@@ -206,6 +207,7 @@ def run_backtest(
         "validation_version": VALIDATION_VERSION,
         "engine_version": ENGINE_VERSION,
         "engine": engine.multiplex.as_dict(),
+        "edge_model": engine.edge_model.as_dict(),
         "n_iterations": n_iterations,
         "seed": seed,
         "bootstrap": {"n": n_boot, "seed": st.BOOTSTRAP_SEED},
@@ -215,12 +217,12 @@ def run_backtest(
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         **(extra_manifest or {}),
     }
-    return BacktestReport(
-        manifest=manifest,
-        n_folds=len(preds),
-        metrics=summarise(preds, n_boot=n_boot),
-        folds=preds,
-    )
+    metrics = summarise(preds, n_boot=n_boot)
+    if compare_edge_models_too:
+        from validation.edge_eval import compare_edge_models
+
+        metrics["edge_models"] = compare_edge_models(folds, engine)
+    return BacktestReport(manifest=manifest, n_folds=len(preds), metrics=metrics, folds=preds)
 
 
 def _ramp_up(observed: dict[int, float], threshold: float) -> tuple[float | None, bool]:

@@ -16,20 +16,39 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 
 from neo4j import AsyncDriver
 
 from apps.api.core.config import settings
 from apps.api.core.metrics import SIM_DURATION
 from apps.api.models.graph_models import CandidateInsert
-from apps.api.services.graph_service import GraphService, TeamNotFoundError, multiplex_config
+from apps.api.services.graph_service import (
+    GraphService,
+    TeamNotFoundError,
+    edge_model_config,
+    multiplex_config,
+)
 from apps.api.services.socio_technical_service import attach_required_coordination
+from simulation.edge_model import EdgeModelKind
 from simulation.models import ComparisonResult, SimulationResult
 from simulation.monte_carlo import SimulationEngine
 
 logger = logging.getLogger(__name__)
 
-_engine = SimulationEngine(multiplex_config())
+_engine = SimulationEngine(multiplex_config(), edge_model_config())
+_engines: dict[str, SimulationEngine] = {}
+
+
+def _engine_for(edge_model: EdgeModelKind | None) -> SimulationEngine:
+    """The engine for a requested edge model (ADR-012); None = deployment default."""
+    if edge_model is None or edge_model == _engine.edge_model.kind:
+        return _engine
+    if edge_model not in _engines:
+        _engines[edge_model] = SimulationEngine(
+            _engine.multiplex, replace(_engine.edge_model, kind=edge_model)
+        )
+    return _engines[edge_model]
 
 
 class SimulationService:
@@ -47,6 +66,7 @@ class SimulationService:
         seed: int = 42,
         progress_callback: Callable[[float, int], None] | None = None,
         mcse_tolerance: float | None = None,
+        edge_model: EdgeModelKind | None = None,
     ) -> SimulationResult:
         """Run simulation; cache result in Redis; return SimulationResult."""
         snapshot = await self._graph.get_team_graph(team_id)
@@ -56,7 +76,7 @@ class SimulationService:
 
         with SIM_DURATION.labels(team_id=team_id).time():
             result: SimulationResult = await asyncio.to_thread(
-                _engine.run,
+                _engine_for(edge_model).run,
                 snapshot,
                 candidate,
                 n_iterations=n_iterations,
@@ -74,6 +94,7 @@ class SimulationService:
         candidates: list[CandidateInsert],
         n_iterations: int = 1_000,
         seed: int = 42,
+        edge_model: EdgeModelKind | None = None,
     ) -> ComparisonResult:
         """Paired simulation of several candidates (common random numbers, ADR-007).
 
@@ -87,7 +108,7 @@ class SimulationService:
 
         with SIM_DURATION.labels(team_id=team_id).time():
             comparison: ComparisonResult = await asyncio.to_thread(
-                _engine.compare,
+                _engine_for(edge_model).compare,
                 snapshot,
                 candidates,
                 n_iterations=n_iterations,

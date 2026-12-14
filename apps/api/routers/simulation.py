@@ -98,6 +98,7 @@ async def run_simulation(
             n_iterations=body.n_iterations,
             seed=body.seed,
             mcse_tolerance=body.mcse_tolerance,
+            edge_model=body.edge_model,
         )
     except TeamNotFoundError as exc:
         raise _team_not_found(exc) from exc
@@ -144,6 +145,7 @@ async def compare_candidates(
             candidates=body.candidates,
             n_iterations=body.n_iterations,
             seed=body.seed,
+            edge_model=body.edge_model,
         )
     except TeamNotFoundError as exc:
         raise _team_not_found(exc) from exc
@@ -188,6 +190,7 @@ async def run_simulation_stream(
                     seed=body.seed,
                     progress_callback=_on_progress,
                     mcse_tolerance=body.mcse_tolerance,
+                    edge_model=body.edge_model,
                 )
                 await queue.put({"type": "result", "data": result.model_dump()})
             except TeamNotFoundError as exc:

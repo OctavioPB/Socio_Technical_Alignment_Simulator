@@ -23,7 +23,7 @@ uvicorn apps.api.main:app --reload --port 8000     # from the repo root
 | Prefix | Routes | Access |
 |---|---|---|
 | `/graph` | teams, team graph, metrics, paths, candidates | authenticated |
-| `/simulation` | `run`, `compare`, `run-stream` (SSE), `results/{id}`, `share/{id}` | recruiter to run |
+| `/simulation` | `run`, `compare`, `run-stream` (SSE), `results/{id}`, `share/{id}`; optional `edge_model` per request (ADR-012) | recruiter to run |
 | `/simulation/report/{token}` | shared report | public, token-gated |
 | `/candidates` | `extract` (Claude), list, get | recruiter to extract |
 | `/analysis` | attrition, risk, multiplex layers, reachability, congruence | authenticated |
