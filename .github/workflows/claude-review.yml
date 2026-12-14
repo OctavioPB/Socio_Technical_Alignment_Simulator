@@ -41,7 +41,7 @@ jobs:
           if [ "$HAS_KEY" != "true" ]; then
             echo "::notice::ANTHROPIC_API_KEY secret is not set; skipping the Claude review."
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.key.outputs.present == 'true'
         with:
           fetch-depth: 1
