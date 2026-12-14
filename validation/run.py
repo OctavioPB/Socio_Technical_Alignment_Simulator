@@ -57,11 +57,11 @@ async def _store(driver: Any, org_id: str, report: BacktestReport) -> None:
 async def run_for_tenants(
     driver: Any, orgs: list[str], out: Path, n_iterations: int, seed: int, store: bool
 ) -> list[Path]:
-    from apps.api.services.graph_service import multiplex_config
+    from apps.api.services.graph_service import edge_model_config, multiplex_config
     from simulation.monte_carlo import SimulationEngine
     from validation.data import load_folds
 
-    engine = SimulationEngine(multiplex_config())
+    engine = SimulationEngine(multiplex_config(), edge_model_config())
     written = []
     for org in orgs:
         folds, tau = await load_folds(driver, org)

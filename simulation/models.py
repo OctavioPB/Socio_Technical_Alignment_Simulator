@@ -7,7 +7,7 @@ No raw numpy arrays or NetworkX objects leave simulation/.
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +46,21 @@ class SkillGapMatch(BaseModel):
     engineer_count_with_skill: int
     candidate_has_skill: bool
     coverage_delta: float  # fraction of team with skill after − before insertion
+
+
+class FeatureContribution(BaseModel):
+    """One feature's push on a predicted edge (logit units for the learned model)."""
+
+    feature: str
+    contribution: float
+
+
+class PredictedEdge(BaseModel):
+    """A candidate tie the edge model predicts (ADR-012), with its top-3 explanation."""
+
+    peer_id: str
+    probability: float | None  # None for the legacy skill_overlap rule (Poisson)
+    top_features: list[FeatureContribution] = Field(default_factory=list)
 
 
 class SimulationResult(BaseModel):
@@ -99,6 +114,11 @@ class SimulationResult(BaseModel):
     topology_change_map: dict[str, float]
     # key: "candidate_id->peer_id", value: fraction of iterations the edge existed
     edge_presence: dict[str, float] = Field(default_factory=dict)
+    # ADR-012 (engine ≥ 2.4.0): which edge model predicted the candidate's ties
+    # (kind learned | heuristic | skill_overlap, its config and fitted coefficients),
+    # and each predicted tie with its probability and top-3 feature contributions.
+    edge_model: dict[str, Any] | None = None
+    candidate_edges: list[PredictedEdge] = Field(default_factory=list)
 
 
 class PairedDifference(BaseModel):

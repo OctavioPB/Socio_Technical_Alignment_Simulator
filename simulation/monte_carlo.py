@@ -16,7 +16,14 @@ Simulation invariants (all enforced by tests in simulation/tests/):
        * Team edges (observed): Gamma-Poisson posterior predictive (ADR-007).  The
          Gamma prior is fitted by empirical Bayes on the team's own edge counts;
          without overdispersion the engine falls back to Poisson.
-       * Candidate edges (projected, not observed): Poisson(λ = projected weight).
+       * Candidate edges (predicted, not observed; ADR-012): each engineer's tie
+         exists with probability p from simulation.edge_model (a logistic model
+         fitted on the team's own graph, or a calibrated heuristic for small
+         teams), drawn as Bernoulli(p) every iteration; an existing tie's
+         strength is max(1, Poisson(rate)) with the rate drawn from the team's
+         Gamma prior (team mean count without one).  The legacy rule (every
+         engineer sharing a skill, Poisson(shared skills)) is the
+         ``skill_overlap`` edge model, kept for comparison.
   5. Path metrics use lengths d = (w_ref / min(w, w_ref)) ** alpha ≥ 1 (strong
      collaboration = short path), with w_ref the largest base weight of the run.
      The base graph is the ADR-009 affinity graph (simulation.multiplex): review,
@@ -56,11 +63,20 @@ import numpy as np
 from simulation import kernels as k
 from simulation import metrics as m
 from simulation.brokerage import freeze_partition
+from simulation.edge_model import (
+    DEFAULT_EDGE_MODEL,
+    EdgeModelConfig,
+    TeamEdgeModel,
+    build_team_edge_model,
+    reference_time_of,
+)
 from simulation.models import (
     ComparisonResult,
+    FeatureContribution,
     MetricDistribution,
     PairedDifference,
     PairwiseComparison,
+    PredictedEdge,
     RatePrior,
     SimulationResult,
     SkillGapMatch,
@@ -70,7 +86,7 @@ from simulation.multiplex import DEFAULT_CONFIG, LAYER_OF, MultiplexConfig, affi
 if TYPE_CHECKING:
     from apps.api.models.graph_models import CandidateInsert, GraphSnapshot
 
-ENGINE_VERSION = "2.3.0"
+ENGINE_VERSION = "2.4.0"
 DEFAULT_BETWEENNESS_SAMPLES = 100
 DEFAULT_MIN_ITERATIONS = 500
 _CHECK_EVERY = 100
@@ -115,7 +131,9 @@ class _Candidate:
     insert: CandidateInsert
     peers: list[str]
     iu: np.ndarray  # team-side endpoint index of each candidate edge
-    lam: np.ndarray  # projected weight of each candidate edge
+    lam: np.ndarray  # Poisson rate of each edge's strength (team mean, or legacy λ)
+    p: np.ndarray | None  # P(edge) per peer (ADR-012); None = legacy Poisson rule
+    predicted: list[PredictedEdge]
 
 
 @dataclass
@@ -137,13 +155,23 @@ class _Samples:
 class SimulationEngine:
     """Stateless Monte Carlo engine.  Safe to share across async requests."""
 
-    def __init__(self, multiplex: MultiplexConfig = DEFAULT_CONFIG) -> None:
+    def __init__(
+        self,
+        multiplex: MultiplexConfig = DEFAULT_CONFIG,
+        edge_model: EdgeModelConfig = DEFAULT_EDGE_MODEL,
+    ) -> None:
         self._multiplex = multiplex
+        self._edge_model = edge_model
 
     @property
     def multiplex(self) -> MultiplexConfig:
         """The ADR-009 graph model this engine builds base graphs with."""
         return self._multiplex
+
+    @property
+    def edge_model(self) -> EdgeModelConfig:
+        """How candidate edges are predicted (ADR-012)."""
+        return self._edge_model
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -214,8 +242,10 @@ class SimulationEngine:
         if len(set(ids)) != len(ids):
             raise ValueError("candidate ids must be unique")
 
-        team = self._team(snapshot, rate_model)
-        plans = [self._candidate(team, snapshot, c) for c in candidates]
+        G = self._build_base_graph(snapshot)
+        team = self._team(snapshot, rate_model, G)
+        edge_model = self.team_edge_model(snapshot, G)
+        plans = [self._candidate(team, edge_model, c) for c in candidates]
         # Length scale from the team's observed ties only, so a candidate's result
         # never depends on which other candidates it is compared with.  Projected
         # candidate ties stronger than the strongest observed tie saturate at length 1.
@@ -235,7 +265,10 @@ class SimulationEngine:
         )
 
         results = [
-            self._result(snapshot, plan, s, n_used, n_iterations, seed, alpha, rate_model, team)
+            self._result(
+                snapshot, plan, s, n_used, n_iterations, seed, alpha, rate_model, team,
+                edge_model,
+            )
             for plan, s in zip(plans, samples, strict=True)
         ]
         return ComparisonResult(
@@ -315,7 +348,7 @@ class SimulationEngine:
 
             for plan, s in zip(plans, samples, strict=True):
                 rng.bit_generator.state = post_team_state  # common random numbers
-                cand_counts = rng.poisson(plan.lam).astype(float)
+                cand_counts = self._draw_candidate(plan, team, rng)
                 dist, wnorm = _add_candidate(
                     team_dist, team_wnorm, plan.iu, cand_counts, w_ref, alpha
                 )
@@ -377,10 +410,41 @@ class SimulationEngine:
         rates = rng.gamma(team.prior.shape + team.counts, 1.0 / (team.prior.rate + 1.0))
         return rng.poisson(rates).astype(float)
 
+    @staticmethod
+    def _draw_candidate(plan: _Candidate, team: _Team, rng: np.random.Generator) -> np.ndarray:
+        """Sample this iteration's candidate edge strengths (0 = no tie).
+
+        A fixed number of draws per call, whatever the outcome, so results stay
+        deterministic per seed and common random numbers hold across candidates.
+        """
+        if plan.p is None:  # legacy skill_overlap rule
+            return rng.poisson(plan.lam).astype(float)
+        present = rng.random(plan.p.size) < plan.p
+        if team.prior is not None:
+            rates = rng.gamma(team.prior.shape, 1.0 / team.prior.rate, plan.p.size)
+        else:
+            rates = plan.lam
+        strength = np.maximum(rng.poisson(rates), 1)
+        return np.where(present, strength, 0).astype(float)
+
     # ── Setup ─────────────────────────────────────────────────────────────────
 
-    def _team(self, snapshot: GraphSnapshot, rate_model: RateModel) -> _Team:
-        G = self._build_base_graph(snapshot)
+    def team_edge_model(
+        self, snapshot: GraphSnapshot, G: nx.Graph | None = None
+    ) -> TeamEdgeModel:
+        """The candidate edge model for this snapshot (ADR-012), fitted on its graph."""
+        G = self._build_base_graph(snapshot) if G is None else G
+        return build_team_edge_model(
+            G,
+            self._edge_model,
+            reference_time=reference_time_of(snapshot),
+            hired_at={n.id: n.hired_at for n in snapshot.nodes},
+        )
+
+    def _team(
+        self, snapshot: GraphSnapshot, rate_model: RateModel, G: nx.Graph | None = None
+    ) -> _Team:
+        G = self._build_base_graph(snapshot) if G is None else G
         ids = sorted(G.nodes, key=str)
         index = {node_id: i for i, node_id in enumerate(ids)}
         edges = sorted(
@@ -422,17 +486,30 @@ class SimulationEngine:
             congruence=team_congruence,
         )
 
+    @staticmethod
     def _candidate(
-        self, team: _Team, snapshot: GraphSnapshot, candidate: CandidateInsert
+        team: _Team, edge_model: TeamEdgeModel, candidate: CandidateInsert
     ) -> _Candidate:
-        G = self._build_base_graph(snapshot)
-        projected = self._compute_candidate_edges(G, candidate)
-        peers = sorted(projected, key=str)
+        pred = edge_model.predict(candidate.skills)
+        iu = np.array([team.index[p] for p in pred.peers], dtype=int)
+        if pred.rate is not None:  # legacy rule: Poisson(shared skills)
+            lam, p = pred.rate.astype(float), None
+        else:
+            mean_count = float(team.counts.mean()) if team.counts.size else 1.0
+            lam, p = np.full(len(pred.peers), mean_count), pred.probability
+        predicted = [
+            PredictedEdge(
+                peer_id=peer,
+                probability=None if p is None else round(float(p[j]), 6),
+                top_features=[
+                    FeatureContribution(feature=e.feature, contribution=e.contribution)
+                    for e in pred.explanations[j]
+                ],
+            )
+            for j, peer in enumerate(pred.peers)
+        ]
         return _Candidate(
-            insert=candidate,
-            peers=peers,
-            iu=np.array([team.index[p] for p in peers], dtype=int),
-            lam=np.array([float(projected[p]) for p in peers]),
+            insert=candidate, peers=pred.peers, iu=iu, lam=lam, p=p, predicted=predicted
         )
 
     # ── Result assembly ───────────────────────────────────────────────────────
@@ -448,6 +525,7 @@ class SimulationEngine:
         alpha: float,
         rate_model: RateModel,
         team: _Team,
+        edge_model: TeamEdgeModel,
     ) -> SimulationResult:
         cid = plan.insert.id
         return SimulationResult(
@@ -483,6 +561,8 @@ class SimulationEngine:
                 f"{cid}->{peer}": round(float(s.edge_present[j] / n_used), 6)
                 for j, peer in enumerate(plan.peers)
             },
+            edge_model=edge_model.provenance(),
+            candidate_edges=plan.predicted,
         )
 
     @staticmethod
@@ -521,24 +601,6 @@ class SimulationEngine:
     def _build_base_graph(self, snapshot: GraphSnapshot) -> nx.Graph:
         """The snapshot's affinity graph (ADR-009): the one builder shared with analysis."""
         return affinity_graph(snapshot, self._multiplex)
-
-    @staticmethod
-    def _compute_candidate_edges(
-        G: nx.Graph, candidate: CandidateInsert
-    ) -> dict[str, int]:
-        """Return {engineer_id: shared_skill_count} for all engineers with overlap.
-
-        Known limitation: connects the candidate to everyone sharing any skill,
-        which likely overstates integration.  Replaced by a learned model in ADR-012.
-        """
-        candidate_skills = set(candidate.skills)
-        connections: dict[str, int] = {}
-        for node_id, attrs in G.nodes(data=True):
-            engineer_skills = set(attrs.get("skills") or [])
-            overlap = len(candidate_skills & engineer_skills)
-            if overlap > 0:
-                connections[node_id] = overlap
-        return connections
 
     @staticmethod
     def _skill_gap_coverage(

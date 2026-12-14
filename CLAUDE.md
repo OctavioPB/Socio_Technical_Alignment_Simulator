@@ -40,6 +40,12 @@ closeness centrality, silo risk and time-to-value.
 - Path metrics treat weight as strength: length `d = (w_ref / min(w, w_ref)) ** alpha`
   (default alpha 0.5, ADR-006). Never pass a strength as `weight=` to a NetworkX path
   algorithm. Monte Carlo edges with a sampled count of 0 disappear.
+- Candidate edges (ADR-012, engine 2.4.0): `simulation/edge_model.py`, chosen by
+  `SIMULATION_EDGE_MODEL`. The default stays `skill_overlap` (legacy rule) until the switch to
+  `auto` is decided on validation evidence; changing it changes every result, so it needs the
+  `validation/edge_eval.py` comparison and a deliberate gate-baseline update. The model uses only
+  features a node without edges has, and trains by edge hold-out, never by leaving a node out
+  (that leaks the label into the partner's degree).
 - Team edge rates are empirical-Bayes Gamma-Poisson with a Poisson fallback (ADR-007); `w_ref`
   comes from team counts only. `compare()` uses common random numbers: a candidate's marginal
   must equal its stand-alone `run()` with the same seed (`test_uncertainty.py`).

@@ -154,6 +154,14 @@ export interface SimulationResult {
   knowledge_gap_coverage: SkillGapMatch[]
   topology_change_map: Record<string, number>  // "cand->peer": mean simulated edge weight
   edge_presence?: Record<string, number>  // "cand->peer": share of iterations the edge existed
+  // ADR-012 (engine ≥ 2.4.0): which model predicted the candidate's ties, and each tie
+  // with its probability (null for the legacy rule) and top-3 feature contributions
+  edge_model?: { kind: 'learned' | 'heuristic' | 'skill_overlap'; [key: string]: unknown } | null
+  candidate_edges?: {
+    peer_id: string
+    probability: number | null
+    top_features: { feature: string; contribution: number }[]
+  }[]
 }
 
 export type ComparedMetric =

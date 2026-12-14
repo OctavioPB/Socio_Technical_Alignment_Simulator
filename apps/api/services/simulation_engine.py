@@ -22,14 +22,19 @@ from neo4j import AsyncDriver
 from apps.api.core.config import settings
 from apps.api.core.metrics import SIM_DURATION
 from apps.api.models.graph_models import CandidateInsert
-from apps.api.services.graph_service import GraphService, TeamNotFoundError, multiplex_config
+from apps.api.services.graph_service import (
+    GraphService,
+    TeamNotFoundError,
+    edge_model_config,
+    multiplex_config,
+)
 from apps.api.services.socio_technical_service import attach_required_coordination
 from simulation.models import ComparisonResult, SimulationResult
 from simulation.monte_carlo import SimulationEngine
 
 logger = logging.getLogger(__name__)
 
-_engine = SimulationEngine(multiplex_config())
+_engine = SimulationEngine(multiplex_config(), edge_model_config())
 
 
 class SimulationService:
