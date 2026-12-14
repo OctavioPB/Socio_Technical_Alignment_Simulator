@@ -20,7 +20,7 @@ container after editing files.
 |---|---|
 | `app/` | App Router pages: `dashboard`, `teams`, `simulate`, `candidates`, `risk`, `attrition`, `admin`, `report` (public shared report), `info`, `sign-in` |
 | `components/graph/` | `TeamGraph` and `ForceGraphInner` (react-force-graph-2d, **client-only**, `ssr: false`, ADR-002), tooltips, snapshot selector |
-| `components/simulator/` | Candidate cards and slots, progress, results, A/B comparison |
+| `components/simulator/` | Candidate cards and slots, progress, results, A/B comparison, the edge-model "Two views" panel (ADR-012) |
 | `components/risk/` | Robustness and congruence panel |
 | `components/ui/` | Shared primitives (Nav, Footer, badges) |
 | `lib/api/` | Typed API client (`types.ts` mirrors the API models) |

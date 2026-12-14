@@ -120,6 +120,9 @@ The new models are far better calibrated. They rank ties worse here, but this sy
 generates hires' ties from skill overlap alone, which is exactly the legacy rule. Neither has
 yet been compared on a real organisation's hires.
 
+The simulator shows the predictive model (`auto`) as a beta view next to the default for each
+candidate. The default used everywhere else is unchanged.
+
 ## Fairness (pending ADR-018)
 
 _Pending._

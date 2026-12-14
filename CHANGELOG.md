@@ -26,6 +26,13 @@ The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
   - Every backtest report compares the edge models (`metrics.edge_models`, with ECE).
   - Opt-in through `SIMULATION_EDGE_MODEL` (`auto`, `learned`, `heuristic`); the default
     stays `skill_overlap`, so results are unchanged.
+- **Predictive view in the simulator (ADR-012, beta).**
+  - Under each candidate's results, a "Two views" panel puts the current rule next to the
+    predictive edge model (`auto`). It shows closeness, the p5–p95 range, expected ties, silo
+    risk and weeks to value, plus the five most likely ties with plain-language reasons.
+  - `POST /simulation/run`, `/compare` and `/run-stream` accept an optional `edge_model`
+    (`skill_overlap`, `auto`, `learned`, `heuristic`) for that request only. Without it, the
+    deployment default (`SIMULATION_EDGE_MODEL`) applies, so existing results don't change.
 - **Weekly model-liveness check (ADR-013).** A `security.yml` job makes one tiny call with
   `NLP_MODEL_ID` (`scripts/model_liveness.py`) and fails when the model no longer answers. It
   skips with a notice when the `ANTHROPIC_API_KEY` secret is not set.

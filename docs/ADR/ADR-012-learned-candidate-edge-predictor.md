@@ -136,6 +136,20 @@ How to read this:
    closeness 0.40 → 0.50). The Consequences section expected headline numbers to fall; that
    holds for degree, not necessarily for closeness.
 
+### Simulator view (beta)
+
+The deployment default stays `skill_overlap`. Recruiters see both models side by side instead:
+- the simulator adds a "Two views" panel under each candidate's results;
+- it re-runs the same candidate with `edge_model: "auto"` (1 000 iterations, seed 42);
+- it shows the five most likely ties with their top contributions.
+
+The optional `edge_model` request field picks the model for one request. Engines are cached per
+kind in `apps/api/services/simulation_engine.py`. The panel says the view is not yet validated
+on real hires.
+
+On the seed dataset every pair in a team is tied. So the heuristic gives every engineer
+P = 1, and the "most likely ties" all show 100 %. A real team graph doesn't do this.
+
 ## Acceptance Criteria
 
 - [ ] Time-split AUC-PR beats the current skill-overlap rule on at least the seed dataset and one

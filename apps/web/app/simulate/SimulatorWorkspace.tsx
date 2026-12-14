@@ -6,13 +6,14 @@ import type { CandidateForceNode } from "@/lib/store/graph"
 import { useSimulationStore } from "@/lib/store/simulation"
 import { useSimulationStream } from "@/lib/hooks/useSimulationStream"
 import type { CandidatePayload } from "@/lib/hooks/useSimulationStream"
-import { compareCandidates } from "@/lib/api/simulation"
+import { compareCandidates, runSimulation } from "@/lib/api/simulation"
 import { useEscapeKey } from "@/lib/hooks/useEscapeKey"
 import { TeamGraph } from "@/components/graph/TeamGraph"
 import { CandidateSlot } from "@/components/simulator/CandidateSlot"
 import { SimulationResultsPanel } from "@/components/simulator/SimulationResultsPanel"
 import { ComparisonPanel } from "@/components/simulator/ComparisonPanel"
-import type { CentralityScore, ComparisonResult } from "@/lib/api/types"
+import { EdgeModelViewPanel } from "@/components/simulator/EdgeModelViewPanel"
+import type { CentralityScore, ComparisonResult, SimulationResult } from "@/lib/api/types"
 import type { Slot } from "@/lib/store/simulation"
 import { authFetch } from "@/lib/api/http"
 
@@ -27,6 +28,13 @@ interface StagedCandidate {
 
 interface Props {
   teams: string[]
+}
+
+// ADR-012 predictive view of a slot, keyed by the default run it accompanies
+interface PredictiveView {
+  key: string
+  result: SimulationResult | null
+  error: string | null
 }
 
 // Inline style constants (BRAND.md)
@@ -102,6 +110,10 @@ export function SimulatorWorkspace({ teams }: Props) {
     null,
   )
   const [pairwisePending, setPairwisePending] = useState(false)
+  const [predictive, setPredictive] = useState<Record<Slot, PredictiveView | null>>({
+    A: null,
+    B: null,
+  })
 
   // Load graph + centrality when team changes
   useEffect(() => {
@@ -256,6 +268,58 @@ export function SimulatorWorkspace({ teams }: Props) {
   }, [pairKey, selectedTeam])
   const pairwiseResult = pairwise && pairwise.key === pairKey ? pairwise.result : null
   const showResults = showA || showB
+
+  // ADR-012: once a slot's default run is done, fetch the same candidate with the
+  // predictive edge model so recruiters can compare both views side by side.
+  const keyA = showA ? slotA.result!.result_id : null
+  const keyB = showB ? slotB.result!.result_id : null
+  useEffect(() => {
+    const controllers: AbortController[] = []
+    for (const [slot, key] of [["A", keyA], ["B", keyB]] as [Slot, string | null][]) {
+      const payload = payloadsRef.current[slot]
+      if (!key || !payload || !selectedTeam) continue
+      if (predictive[slot]?.key === key) continue
+      const controller = new AbortController()
+      controllers.push(controller)
+      setPredictive((prev) => ({ ...prev, [slot]: { key, result: null, error: null } }))
+      runSimulation(selectedTeam, payload, "auto", 1000, 42, controller.signal)
+        .then((result) =>
+          setPredictive((prev) => ({ ...prev, [slot]: { key, result, error: null } })),
+        )
+        .catch((err: unknown) => {
+          if ((err as Error).name === "AbortError") return
+          setPredictive((prev) => ({
+            ...prev,
+            [slot]: { key, result: null, error: (err as Error).message ?? "failed" },
+          }))
+        })
+    }
+    return () => controllers.forEach((c) => c.abort())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyA, keyB, selectedTeam])
+
+  const peerNames = (snapshot?.nodes ?? []).reduce(
+    (acc, n) => {
+      acc[n.id] = n.name
+      return acc
+    },
+    {} as Record<string, string>,
+  )
+
+  function predictivePanel(slot: Slot, current: SimulationResult) {
+    const view = predictive[slot]
+    const fresh = view && view.key === current.result_id ? view : null
+    return (
+      <EdgeModelViewPanel
+        slot={slot}
+        current={current}
+        predictive={fresh?.result ?? null}
+        pending={!fresh || (!fresh.result && !fresh.error)}
+        error={fresh?.error ?? null}
+        peerNames={peerNames}
+      />
+    )
+  }
 
   return (
     <div
@@ -428,11 +492,13 @@ export function SimulatorWorkspace({ teams }: Props) {
                 candidateName={slotA.candidateName || undefined}
                 slot="A"
               />
+              {predictivePanel("A", slotA.result!)}
               <SimulationResultsPanel
                 result={slotB.result!}
                 candidateName={slotB.candidateName || undefined}
                 slot="B"
               />
+              {predictivePanel("B", slotB.result!)}
             </>
           ) : (
             <>
@@ -443,6 +509,7 @@ export function SimulatorWorkspace({ teams }: Props) {
                   slot="A"
                 />
               )}
+              {showA && predictivePanel("A", slotA.result!)}
               {showB && (
                 <SimulationResultsPanel
                   result={slotB.result!}
@@ -450,6 +517,7 @@ export function SimulatorWorkspace({ teams }: Props) {
                   slot="B"
                 />
               )}
+              {showB && predictivePanel("B", slotB.result!)}
             </>
           )}
         </div>

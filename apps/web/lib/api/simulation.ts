@@ -49,3 +49,43 @@ export async function compareCandidates(
   if (!res.ok) throw new Error(`Comparison failed: HTTP ${res.status}`)
   return res.json() as Promise<ComparisonResult>
 }
+
+/** Candidate edge model (ADR-012). "auto" = learned model, or the heuristic on small teams. */
+export type EdgeModelKind = "skill_overlap" | "auto" | "learned" | "heuristic"
+
+/**
+ * One synchronous run with an explicit candidate edge model (ADR-012).
+ *
+ * The simulator streams the default run and fetches the predictive view
+ * ("auto") with this call, so recruiters can see both versions side by side.
+ */
+export async function runSimulation(
+  teamId: string,
+  candidate: CandidatePayload,
+  edgeModel: EdgeModelKind,
+  nIterations = 1000,
+  seed = 42,
+  signal?: AbortSignal,
+): Promise<SimulationResult> {
+  const res = await authFetch(`${BASE}/simulation/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      candidate: {
+        id: candidate.id,
+        name: candidate.name,
+        skills: candidate.skills,
+        github_url: candidate.github_url ?? "",
+        collaboration_vector: candidate.collaboration_vector ?? [],
+        team_id: candidate.team_id,
+      },
+      team_id: teamId,
+      n_iterations: nIterations,
+      seed,
+      edge_model: edgeModel,
+    }),
+    signal,
+  })
+  if (!res.ok) throw new Error(`Simulation failed: HTTP ${res.status}`)
+  return res.json() as Promise<SimulationResult>
+}

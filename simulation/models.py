@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from apps.api.models.graph_models import CandidateInsert
+from simulation.edge_model import EdgeModelKind
 
 
 class MetricDistribution(BaseModel):
@@ -163,6 +164,9 @@ class SimulationRequest(BaseModel):
     seed: int = 42
     # Optional adaptive stopping on the Monte Carlo error of mean closeness (ADR-007)
     mcse_tolerance: Annotated[float, Field(gt=0, le=0.1)] | None = None
+    # ADR-012: candidate edge model for this run; None = the deployment default
+    # (SIMULATION_EDGE_MODEL).  The simulator's predictive view sends "auto".
+    edge_model: EdgeModelKind | None = None
 
 
 class ComparisonRequest(BaseModel):
@@ -172,3 +176,4 @@ class ComparisonRequest(BaseModel):
     team_id: str
     n_iterations: Annotated[int, Field(ge=1, le=10_000)] = 1_000
     seed: int = 42
+    edge_model: EdgeModelKind | None = None  # ADR-012; None = deployment default
