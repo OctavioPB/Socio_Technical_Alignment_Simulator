@@ -83,6 +83,8 @@ The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
   Message Batches API call (about half the price); the interactive endpoint stays synchronous.
 - The NLP profile cache key includes the model, so a model change re-extracts profiles.
 - The `anthropic` SDK floor is 0.96 (below 1.0).
+- The Monte Carlo performance test warms up and keeps the best of three runs; CI allows 3 s
+  (`STAS_PERF_LIMIT_S`) instead of 2 s, since shared runners measured 2.0–2.9 s.
 - `bus_factor` is deprecated in favour of `truck_factor` and `robustness` (ADR-010).
 - Research notes moved to `docs/research/`, and the demo launcher to `scripts/demo.ps1`.
 - `make test` and `make lint` run on the host, as in CI. The old targets ran inside the API

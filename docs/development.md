@@ -104,8 +104,9 @@ Keep `numpy<2`: the image's pyarrow (Parquet snapshots) is built against NumPy 1
 `docker-compose.yml` pins it for the same reason.
 
 **Performance test.** `simulation/tests/test_monte_carlo.py` asserts that 1000 iterations on a
-50-node team finish in under 2 s. It currently runs in about 1.6–1.9 s, so it can fail on a busy
-machine. Rerun before investigating.
+50-node team finish in under 2 s. It warms up, then keeps the best of three runs. CI raises the
+limit to 3 s with `STAS_PERF_LIMIT_S`, because shared runners are slower and noisier. If it fails
+locally, rerun on an idle machine before investigating.
 
 ## 4. Common tasks
 
