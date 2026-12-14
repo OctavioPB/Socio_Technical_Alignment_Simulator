@@ -1,4 +1,18 @@
+# API, simulation worker and telemetry consumer image (one image, different commands).
+#
+# Production by default (ADR-014): runtime dependencies only, no --reload.
+# docker-compose builds it with INSTALL_EXTRAS="[dev]" and overrides the command
+# with --reload for local development.
 FROM python:3.11-slim
+
+# Optional extras, e.g. "[dev]" for local development. Empty in production.
+ARG INSTALL_EXTRAS=""
+# Git SHA of the build; recorded in every simulation's run manifest (ADR-014).
+ARG GIT_SHA=unknown
+
+ENV GIT_SHA=${GIT_SHA} \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
@@ -17,7 +31,7 @@ COPY simulation ./simulation
 COPY pipelines ./pipelines
 COPY graph ./graph
 
-# Install Python dependencies (non-editable; dev uses volume mounts for live reload)
-RUN pip install --no-cache-dir ".[dev]"
+RUN pip install --no-cache-dir ".${INSTALL_EXTRAS}"
 
-CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+# API by default; the worker runs `python -m apps.api.worker`.
+CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

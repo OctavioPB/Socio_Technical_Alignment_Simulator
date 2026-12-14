@@ -74,7 +74,8 @@ containers running: `docker compose up -d neo4j redis`.
 | Airflow DAG integrity | `pytest tests/airflow` | Airflow 2.8; skipped on Windows (see below) |
 | Web unit | `cd apps/web && npm test` | |
 | Web E2E | `cd apps/web && npx playwright test` | API on :8000 (Playwright starts the web dev server) |
-| Load | `make load-test` | k6 |
+| Simulation queue | `STAS_TEST_REDIS_URL=redis://localhost:16379/0 pytest tests/test_sim_jobs.py` | a Redis of your own (skipped without the variable) |
+| Load | `make load-test` / `make load-test-graph` | k6, a running stack |
 
 **Neo4j for graph tests.** Without `NEO4J_URI`, the graph fixtures start a throwaway container
 through `testcontainers`. If you point the tests at your dev database, they create and delete
@@ -88,6 +89,16 @@ docker run --rm -d --name stas-test-neo4j -p 17687:7687 \
   neo4j:5.19-community
 NEO4J_URI=bolt://localhost:17687 pytest tests/ simulation/tests/
 docker rm -f stas-test-neo4j
+```
+
+**Redis for queue tests.** The queue tests (ADR-014) run only when `STAS_TEST_REDIS_URL` is
+set, because your default Redis may belong to another project. They delete only their own
+keys. Use a throwaway container:
+
+```bash
+docker run --rm -d --name stas-test-redis -p 16379:6379 redis:7-alpine
+STAS_TEST_REDIS_URL=redis://localhost:16379/0 pytest tests/test_sim_jobs.py
+docker rm -f stas-test-redis
 ```
 
 **Airflow tests.** Airflow does not import on Windows. Run them in the Airflow image:

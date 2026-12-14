@@ -14,6 +14,22 @@ There are two version numbers:
 The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
 
 ### Added
+- **Simulation workers and run manifests (ADR-014).**
+  - `python -m apps.api.worker` runs simulations from a Redis queue. With
+    `SIMULATION_EXECUTOR=queue` (compose, Helm, k8s), `/simulation/run`, `/compare` and
+    `/run-stream` wait for a worker instead of computing in the API process. Responses are
+    unchanged. In a local load test, `/graph/*` p95 under 10 concurrent simulations was 76 ms
+    with workers and 638 ms without (baseline 54 ms).
+  - `POST /simulation/jobs` (202 with a `run_id`), `GET /simulation/jobs/{run_id}` and
+    `GET /simulation/comparisons/{id}`, for callers that don't want to wait.
+  - Every result and comparison carries a `manifest`. It records the input hashes (snapshot,
+    candidate), seed and iterations, engine and code version (`GIT_SHA`), model parameters,
+    NLP model and prompt hash, `created_at` and `requested_by`.
+  - The result id is derived from the inputs, and so is the cache key: a cached result is
+    reused only when every input and version matches.
+  - Worker metrics (queue depth, job duration, failures, cache hits), Grafana panels, a worker
+    service in compose, a worker Deployment and an optional queue-depth HPA in Helm and `k8s/`.
+  - `tests/load/graph_latency_under_sim.js` (k6).
 - **Candidate edge predictor (ADR-012, engine 2.4.0).**
   - `simulation/edge_model.py`: P(tie) per engineer from features a newcomer has (shared
     skills, Jaccard, the engineer's degree, strength, closeness, seniority, tenure).
@@ -97,6 +113,13 @@ The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
   container, so it always fell back to static skills. It now uses the `/opt/airflow/stas` mount.
 
 ### Changed
+- The API image is production-only: no `--reload`, no `[dev]` extras, and `GIT_SHA` is set at
+  build time. Compose builds it with `INSTALL_EXTRAS="[dev]"` and runs `--reload` (ADR-014).
+- Current team snapshots take "now" at minute resolution (capture time rounded down, decay
+  reference rounded up). Identical simulations within a
+  minute share a cached result; decayed strengths move by less than 0.001 % (ADR-014).
+- Simulation result ids are derived from the inputs instead of being random, so a repeated
+  run returns the same id.
 - Candidate extraction caches its system prompt and skill vocabulary (prompt caching).
 - `stas_candidate_profile_extract` accepts a `candidates` list and runs all extractions in one
   Message Batches API call (about half the price); the interactive endpoint stays synchronous.

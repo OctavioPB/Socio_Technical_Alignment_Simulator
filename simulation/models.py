@@ -64,6 +64,37 @@ class PredictedEdge(BaseModel):
     top_features: list[FeatureContribution] = Field(default_factory=list)
 
 
+class RunManifest(BaseModel):
+    """What produced a result (ADR-014): every input, the versions, and who asked.
+
+    ``inputs_sha256`` hashes the fields that determine the result (``INPUT_FIELDS`` in
+    simulation/manifest.py); it is the cache key, so a cached result is reused only when
+    every input matches.  ``run_id``, ``created_at`` and ``requested_by`` describe the
+    request, not the computation, and are left out of the hash.
+    """
+
+    run_id: str
+    inputs_sha256: str
+    kind: Literal["run", "compare"] = "run"
+    team_id: str
+    snapshot_id: str
+    edge_list_sha256: str  # canonical hash of the snapshot's nodes, edges and settings
+    candidate_profile_sha256: str
+    co_candidates_sha256: list[str] = Field(default_factory=list)  # compare only
+    seed: int
+    n_iterations_requested: int
+    n_iterations_used: int | None = None
+    mcse_tolerance: float | None = None
+    engine_version: str
+    code_version: str  # git SHA of the build ("unknown" outside a tagged image)
+    model_versions: dict[str, Any]  # edge model, multiplex coefficients and τ, alpha
+    nlp_model_id: str | None = None  # model the candidate profile extractor uses
+    prompt_sha256: str | None = None  # its system prompt
+    executor: Literal["inline", "queue"] = "inline"
+    created_at: str  # ISO-8601 UTC
+    requested_by: str | None = None  # user id from the JWT (ADR-017 decision log)
+
+
 class SimulationResult(BaseModel):
     """Full output of a Monte Carlo simulation run."""
 
@@ -120,6 +151,9 @@ class SimulationResult(BaseModel):
     # and each predicted tie with its probability and top-3 feature contributions.
     edge_model: dict[str, Any] | None = None
     candidate_edges: list[PredictedEdge] = Field(default_factory=list)
+    # ADR-014: run manifest (inputs, versions, requester).  None on results from the
+    # bare engine or from before the API stored one.
+    manifest: RunManifest | None = None
 
 
 class PairedDifference(BaseModel):
@@ -153,6 +187,7 @@ class ComparisonResult(BaseModel):
     pairwise: list[PairwiseComparison]
     # metric → candidate_id → share of iterations in which that candidate is best
     prob_best: dict[str, dict[str, float]]
+    manifest: RunManifest | None = None  # ADR-014
 
 
 class SimulationRequest(BaseModel):
@@ -177,3 +212,26 @@ class ComparisonRequest(BaseModel):
     n_iterations: Annotated[int, Field(ge=1, le=10_000)] = 1_000
     seed: int = 42
     edge_model: EdgeModelKind | None = None  # ADR-012; None = deployment default
+
+
+class JobRequest(BaseModel):
+    """Payload for POST /simulation/jobs (ADR-014): one candidate = a run, 2–5 = a comparison."""
+
+    candidates: Annotated[list[CandidateInsert], Field(min_length=1, max_length=5)]
+    team_id: str
+    n_iterations: Annotated[int, Field(ge=1, le=10_000)] = 1_000
+    seed: int = 42
+    mcse_tolerance: Annotated[float, Field(gt=0, le=0.1)] | None = None
+    edge_model: EdgeModelKind | None = None
+
+
+class JobStatus(BaseModel):
+    """State of a queued simulation (GET /simulation/jobs/{run_id})."""
+
+    run_id: str
+    kind: Literal["run", "compare"] | None = None
+    status: Literal["queued", "running", "done", "failed"]
+    progress: float = 0.0
+    attempts: int = 0
+    error: str | None = None
+    result_path: str | None = None  # set when done: where to GET the result

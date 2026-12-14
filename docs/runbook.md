@@ -27,7 +27,17 @@ kubectl get hpa stas-api -n stas
 
 ### Immediate Remediation
 ```bash
-# Scale up API replicas manually
+# Queue mode (ADR-014): simulations run on workers. Check the queue first.
+# PromQL: max(stas_simulation_queue_depth)  — jobs waiting
+#         rate(stas_simulation_job_failures_total[5m])
+kubectl get deploy stas-worker -n stas
+kubectl scale deployment stas-worker -n stas --replicas=6   # a growing queue: add workers
+kubectl logs -n stas -l app=stas-worker --tail=100            # failures: see the job error
+
+# Jobs whose worker died are re-queued after 120 s without a heartbeat (3 attempts max).
+# A 504 "still queued after 300 s" means no worker took the job: workers down or saturated.
+
+# Inline mode: scale up API replicas manually
 kubectl scale deployment stas-api -n stas --replicas=6
 
 # If Neo4j is the bottleneck: check query times
