@@ -11,6 +11,9 @@ data:
   SCHEMA_REGISTRY_URL: {{ .Values.config.schemaRegistryUrl | quote }}
   REDIS_URL: {{ .Values.config.redisUrl | quote }}
   SIMULATION_GDS_THRESHOLD: {{ .Values.config.simulationGdsThreshold | quote }}
+  # ADR-014: queue mode whenever workers are deployed
+  SIMULATION_EXECUTOR: {{ ternary "queue" "inline" .Values.worker.enabled | quote }}
+  SIMULATION_JOB_TIMEOUT_S: {{ .Values.config.simulationJobTimeoutS | quote }}
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   METRICS_ENABLED: {{ .Values.config.metricsEnabled | quote }}

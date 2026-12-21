@@ -25,6 +25,11 @@ class Settings(BaseSettings):
         "skill_overlap"
     )
     simulation_edge_min_train_edges: int = 50
+    # ADR-014: where simulations run.  inline = a thread of the API process (default;
+    # tests, local dev).  queue = a worker process (`python -m apps.api.worker`) takes
+    # jobs from Redis, so simulations don't compete with request handling.
+    simulation_executor: Literal["inline", "queue"] = "inline"
+    simulation_job_timeout_s: float = 300.0  # the API stops waiting for a queued job
     # ADR-009 collaboration model: decay time constant in days (≤ 0 disables decay)
     # and coefficients of the affinity layers (BLOCKS_TICKET_OF is never affinity).
     graph_decay_tau_days: float = 90.0

@@ -5,6 +5,10 @@ named histograms/gauges for instrumentation across services.
 
 Metrics defined here:
   stas_simulation_duration_seconds   — histogram, labels: team_id
+  stas_simulation_queue_depth        — gauge (ADR-014)
+  stas_simulation_job_duration_seconds — histogram, labels: kind (worker)
+  stas_simulation_job_failures_total — counter, labels: kind (worker)
+  stas_simulation_cache_total        — counter, labels: outcome (hit | miss)
   stas_nlp_extraction_latency_seconds — histogram, labels: cached
   stas_graph_rebuild_duration_seconds — histogram
   stas_kafka_consumer_lag_seconds    — gauge, labels: topic, consumer_group
@@ -62,6 +66,31 @@ KAFKA_LAG = Gauge(
     ["topic", "consumer_group"],
 )
 
+# ADR-014: simulation jobs and the content-addressed result cache
+SIM_QUEUE_DEPTH = Gauge(
+    "stas_simulation_queue_depth",
+    "Simulation jobs waiting in the Redis queue",
+)
+
+SIM_JOB_DURATION = Histogram(
+    "stas_simulation_job_duration_seconds",
+    "Duration of a simulation job on a worker",
+    ["kind"],
+    buckets=[0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300],
+)
+
+SIM_JOB_FAILURES = Counter(
+    "stas_simulation_job_failures_total",
+    "Simulation jobs that failed on a worker",
+    ["kind"],
+)
+
+SIM_CACHE = Counter(
+    "stas_simulation_cache_total",
+    "Simulation requests served from the result cache (hit) or computed (miss)",
+    ["outcome"],
+)
+
 HTTP_REQUEST_DURATION = Histogram(
     "stas_http_request_duration_seconds",
     "HTTP request duration",
@@ -81,6 +110,8 @@ HTTP_REQUEST_COUNT = Counter(
 _PATH_ALLOWLIST = {
     "/simulation/run",
     "/simulation/run-stream",
+    "/simulation/compare",
+    "/simulation/jobs",
     "/candidates/extract",
     "/graph/teams",
     "/graph/metrics",

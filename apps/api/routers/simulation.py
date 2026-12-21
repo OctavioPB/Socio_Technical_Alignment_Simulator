@@ -3,7 +3,10 @@
 POST /simulation/run              — synchronous (≤ 200 nodes, ≤ 1 000 iterations)
 POST /simulation/run-stream       — SSE stream with progress for large runs
 POST /simulation/compare          — paired comparison of 2–5 candidates (ADR-007)
+POST /simulation/jobs             — queue a run or comparison, return its run_id (ADR-014)
+GET  /simulation/jobs/{run_id}    — job status and progress
 GET  /simulation/results/{id}     — retrieve a cached result by result_id
+GET  /simulation/comparisons/{id} — retrieve a cached comparison
 POST /simulation/share/{id}       — create a shareable token for a result
 GET  /simulation/report/{token}   — fetch a shared result by token (no auth)
 
@@ -28,10 +31,16 @@ from apps.api.core.auth import Claims, require_role
 from apps.api.core.config import settings
 from apps.api.core.rate_limit import SIM_RUN_LIMIT, limiter
 from apps.api.services.graph_service import TeamNotFoundError
-from apps.api.services.simulation_engine import SimulationService
+from apps.api.services.simulation_engine import (
+    JobFailedError,
+    QueueUnavailableError,
+    SimulationService,
+)
 from simulation.models import (
     ComparisonRequest,
     ComparisonResult,
+    JobRequest,
+    JobStatus,
     SimulationRequest,
     SimulationResult,
 )
@@ -56,11 +65,18 @@ def _get_driver(request: Request) -> AsyncDriver:
 def _get_service(
     claims: Claims, driver: AsyncDriver = Depends(_get_driver)
 ) -> SimulationService:
-    return SimulationService(driver, claims.tenant_id)
+    return SimulationService(driver, claims.tenant_id, requested_by=claims.sub)
 
 
 def _team_not_found(exc: TeamNotFoundError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+def _job_error(exc: Exception) -> HTTPException:
+    """Queue mode (ADR-014): Redis down → 503; failed or timed-out job → 504."""
+    if isinstance(exc, QueueUnavailableError):
+        return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    return HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc))
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -102,6 +118,8 @@ async def run_simulation(
         )
     except TeamNotFoundError as exc:
         raise _team_not_found(exc) from exc
+    except (QueueUnavailableError, JobFailedError) as exc:
+        raise _job_error(exc) from exc
 
 
 @router.post(
@@ -149,6 +167,73 @@ async def compare_candidates(
         )
     except TeamNotFoundError as exc:
         raise _team_not_found(exc) from exc
+    except (QueueUnavailableError, JobFailedError) as exc:
+        raise _job_error(exc) from exc
+
+
+@router.post(
+    "/jobs",
+    response_model=JobStatus,
+    summary="Queue a simulation or comparison and return its run_id (ADR-014)",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=_RECRUITER,
+)
+@limiter.limit(SIM_RUN_LIMIT)
+async def submit_job(
+    request: Request,
+    body: JobRequest,
+    service: SimulationService = Depends(_get_service),
+) -> JobStatus:
+    """Return at once; poll GET /simulation/jobs/{run_id}, then fetch the result.
+
+    The run_id is derived from the inputs, so the same request returns the same id,
+    and a request whose result is already cached is ``done`` immediately.
+    """
+    ids = [c.id for c in body.candidates]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Candidate ids must be unique.",
+        )
+    kind = "run" if len(body.candidates) == 1 else "compare"
+    if kind == "compare" and body.mcse_tolerance is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="mcse_tolerance applies to single runs only.",
+        )
+    try:
+        job = await service.submit(
+            kind,
+            team_id=body.team_id,
+            candidates=body.candidates,
+            n_iterations=body.n_iterations,
+            seed=body.seed,
+            mcse_tolerance=body.mcse_tolerance,
+            edge_model=body.edge_model,
+        )
+    except TeamNotFoundError as exc:
+        raise _team_not_found(exc) from exc
+    except QueueUnavailableError as exc:
+        raise _job_error(exc) from exc
+    return JobStatus.model_validate(job)
+
+
+@router.get(
+    "/jobs/{run_id}",
+    response_model=JobStatus,
+    summary="Status and progress of a queued simulation",
+)
+async def get_job(
+    run_id: str,
+    service: SimulationService = Depends(_get_service),
+) -> JobStatus:
+    job = await service.job_status(run_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Simulation job '{run_id}' not found or expired.",
+        )
+    return JobStatus.model_validate(job)
 
 
 @router.post(
@@ -193,7 +278,7 @@ async def run_simulation_stream(
                     edge_model=body.edge_model,
                 )
                 await queue.put({"type": "result", "data": result.model_dump()})
-            except TeamNotFoundError as exc:
+            except (TeamNotFoundError, QueueUnavailableError, JobFailedError) as exc:
                 await queue.put({"type": "error", "detail": str(exc)})
             except Exception as exc:
                 logger.exception("Simulation stream failed")
@@ -239,6 +324,24 @@ async def get_result(
             detail=f"Simulation result '{result_id}' not found or expired.",
         )
     return result
+
+
+@router.get(
+    "/comparisons/{comparison_id}",
+    response_model=ComparisonResult,
+    summary="Retrieve a cached comparison",
+)
+async def get_comparison(
+    comparison_id: str,
+    service: SimulationService = Depends(_get_service),
+) -> ComparisonResult:
+    comparison = await service.get_comparison(comparison_id)
+    if comparison is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Comparison '{comparison_id}' not found or expired.",
+        )
+    return comparison
 
 
 # ── Shareable report endpoints ────────────────────────────────────────────────

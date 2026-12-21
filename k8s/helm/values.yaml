@@ -27,6 +27,26 @@ api:
     port: 80
     targetPort: 8000
 
+# ADR-014: simulation workers (same image as the API, `python -m apps.api.worker`).
+# With worker.enabled the API runs in queue mode (config.simulationExecutor).
+worker:
+  enabled: true
+  replicaCount: 2
+  metricsPort: 9100
+  terminationGracePeriodSeconds: 120
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  hpa:
+    enabled: false  # needs an external-metrics adapter for stas_simulation_queue_depth
+    minReplicas: 2
+    maxReplicas: 10
+    targetQueueDepthPerWorker: "2"
+
 web:
   replicaCount: 2
   image:
@@ -57,6 +77,7 @@ config:
   schemaRegistryUrl: "http://schema-registry:8081"
   redisUrl: "redis://redis:6379"
   simulationGdsThreshold: "200"
+  simulationJobTimeoutS: "300"
   logLevel: "INFO"
   logFormat: "json"
   metricsEnabled: "true"

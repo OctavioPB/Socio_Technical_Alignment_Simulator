@@ -11,6 +11,8 @@ data:
   SCHEMA_REGISTRY_URL: "http://schema-registry:8081"   # ADR-011
   REDIS_URL: "redis://redis:6379"
   SIMULATION_GDS_THRESHOLD: "200"
+  SIMULATION_EXECUTOR: "queue"        # ADR-014: k8s/worker runs simulations
+  SIMULATION_JOB_TIMEOUT_S: "300"
   LOG_LEVEL: "INFO"
   LOG_FORMAT: "json"
   METRICS_ENABLED: "true"

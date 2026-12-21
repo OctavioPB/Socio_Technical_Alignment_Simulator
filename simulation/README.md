@@ -10,6 +10,7 @@ profiles and returns distributions of network metrics. The engine version is `EN
 | `multiplex.py` | `affinity_graph`, the **only** way to build a collaboration graph: layer coefficients, time decay, dependency edges kept out of affinity; `tau_backtest` | 009 |
 | `metrics.py` | NetworkX reference implementations (closeness with Wasserman-Faust normalisation, betweenness, silo risk, TTV) | 006 |
 | `kernels.py` | Vectorised versions for the hot loop; must equal `metrics.py` (`tests/test_kernels.py`) | 006, 010 |
+| `manifest.py` | Run manifests: canonical SHA-256 of the snapshot and candidate, model versions, `inputs_sha256` (cache key and result id), `verify` | 014 |
 | `edge_model.py` | Candidate edge predictor: pair features of a node without edges, L2 logistic model trained by edge hold-out, exact per-edge contributions, calibrated heuristic for small teams, legacy `skill_overlap` rule | 012 |
 | `brokerage.py` | Burt constraint, effective size, frozen-partition Δmodularity, current-flow closeness and betweenness | 010 |
 | `robustness.py` | Targeted-removal robustness curve | 010 |
