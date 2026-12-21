@@ -31,8 +31,11 @@ closeness centrality, silo risk and time-to-value.
 - Graph DB: Neo4j 5.x Community + GDS (ADR-001). NetworkX ≤ `SIMULATION_GDS_THRESHOLD`
   nodes, GDS above.
 - Graph UI: `react-force-graph-2d`, client-only (`ssr: false`) (ADR-002).
-- NLP agent model: `claude-sonnet-4-20250514` in `apps/api/services/nlp_agent.py`
-  (structured output via tool use). Changing the model ID requires updating this file.
+- NLP agent model (ADR-013): `NLP_MODEL_ID`, default `claude-opus-5-5` in `apps/api/core/config.py`.
+  Changing the default requires updating this file; the weekly `model-liveness` job in
+  `security.yml` fails when the model stops answering. Extraction uses structured outputs
+  (`output_config.format`, validated with Pydantic), never a forced `tool_choice`; a refusal or
+  an invalid answer is `ExtractionError` → HTTP 422. The Airflow DAG uses the Batches API.
 - Closeness uses Wasserman-Faust normalisation; simulations are deterministic per seed.
 - Path metrics treat weight as strength: length `d = (w_ref / min(w, w_ref)) ** alpha`
   (default alpha 0.5, ADR-006). Never pass a strength as `weight=` to a NetworkX path
