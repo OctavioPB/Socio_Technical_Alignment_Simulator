@@ -313,7 +313,9 @@ class TestStochasticTopology:
 
     def test_provenance_recorded(self) -> None:
         result = _engine.run(_make_snapshot(), _make_candidate(), n_iterations=50, seed=0)
-        assert result.engine_version == "2.3.0"
+        assert result.engine_version == "2.4.0"
+        assert result.edge_model is not None
+        assert result.edge_model["kind"] == "skill_overlap"  # default until switched
         assert result.distance_alpha == pytest.approx(0.5)
         assert result.layer_coefficients == {"help": 1.0, "pair": 2.0, "review": 1.0}
         assert result.decay_tau_days is None  # test snapshots carry no decayed weights

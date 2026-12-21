@@ -14,6 +14,25 @@ There are two version numbers:
 The ADR-005 to ADR-019 roadmap; see [docs/ADR/README.md](docs/ADR/README.md).
 
 ### Added
+- **Candidate edge predictor (ADR-012, engine 2.4.0).**
+  - `simulation/edge_model.py`: P(tie) per engineer from features a newcomer has (shared
+    skills, Jaccard, the engineer's degree, strength, closeness, seniority, tenure).
+  - An L2 logistic model fitted on the team's own graph by edge hold-out, with exact per-edge
+    contributions (the top 3 are stored with each predicted tie).
+  - A calibrated heuristic for teams with fewer than 50 ties.
+  - In the engine, each candidate tie is drawn as Bernoulli(p) per iteration, with its strength
+    from the team's rate model.
+  - Results carry `edge_model` and `candidate_edges`.
+  - Every backtest report compares the edge models (`metrics.edge_models`, with ECE).
+  - Opt-in through `SIMULATION_EDGE_MODEL` (`auto`, `learned`, `heuristic`); the default
+    stays `skill_overlap`, so results are unchanged.
+- **Predictive view in the simulator (ADR-012, beta).**
+  - Under each candidate's results, a "Two views" panel puts the current rule next to the
+    predictive edge model (`auto`). It shows closeness, the p5–p95 range, expected ties, silo
+    risk and weeks to value, plus the five most likely ties with plain-language reasons.
+  - `POST /simulation/run`, `/compare` and `/run-stream` accept an optional `edge_model`
+    (`skill_overlap`, `auto`, `learned`, `heuristic`) for that request only. Without it, the
+    deployment default (`SIMULATION_EDGE_MODEL`) applies, so existing results don't change.
 - **Weekly model-liveness check (ADR-013).** A `security.yml` job makes one tiny call with
   `NLP_MODEL_ID` (`scripts/model_liveness.py`) and fails when the model no longer answers. It
   skips with a notice when the `ANTHROPIC_API_KEY` secret is not set.

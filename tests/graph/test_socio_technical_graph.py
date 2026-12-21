@@ -164,7 +164,7 @@ class TestCongruence:
         assert result.team_congruence == pytest.approx(1 / 3, abs=1e-6)
         assert result.n_coordination_gaps == 2
         assert result.congruence_coverage is not None
-        assert result.engine_version == "2.3.0"
+        assert result.engine_version == "2.4.0"
 
 
 @pytest.fixture()

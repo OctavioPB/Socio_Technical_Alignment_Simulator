@@ -29,6 +29,7 @@ from apps.api.models.graph_models import (
     GraphSnapshot,
     PathResult,
 )
+from simulation.edge_model import EdgeModelConfig
 from simulation.metrics import DISTANCE_ATTR, with_distances
 from simulation.multiplex import AFFINITY_LAYERS, RELATIONSHIP_OF, MultiplexConfig, affinity_graph
 from simulation.truck_factor import Commit
@@ -51,6 +52,14 @@ class TeamNotFoundError(LookupError):
 _ALLOWED_REL_TYPES: frozenset[str] = frozenset(
     {"REVIEWS_PR_OF", "RESOLVES_DOUBT_FOR", "BLOCKS_TICKET_OF", "PAIR_PROGRAMS_WITH"}
 )
+
+
+def edge_model_config() -> EdgeModelConfig:
+    """The ADR-012 candidate edge model configured for this deployment."""
+    return EdgeModelConfig(
+        kind=settings.simulation_edge_model,
+        min_train_edges=settings.simulation_edge_min_train_edges,
+    )
 
 
 def multiplex_config() -> MultiplexConfig:

@@ -18,6 +18,13 @@ class Settings(BaseSettings):
 
     # ── Simulation ────────────────────────────────────────────────────────────
     simulation_gds_threshold: int = 200
+    # ADR-012 candidate edge model: skill_overlap (legacy, default) | auto | learned |
+    # heuristic.  auto = logistic model fitted on the team graph when it has at least
+    # simulation_edge_min_train_edges ties, else the calibrated heuristic.
+    simulation_edge_model: Literal["skill_overlap", "auto", "learned", "heuristic"] = (
+        "skill_overlap"
+    )
+    simulation_edge_min_train_edges: int = 50
     # ADR-009 collaboration model: decay time constant in days (≤ 0 disables decay)
     # and coefficients of the affinity layers (BLOCKS_TICKET_OF is never affinity).
     graph_decay_tau_days: float = 90.0

@@ -1,6 +1,6 @@
 # STAS model card
 
-**Engine:** 2.3.0 · **Validation harness:** 1.0.0 · **Last updated:** 2026-12-13
+**Engine:** 2.4.0 · **Validation harness:** 1.0.0 · **Last updated:** 2026-12-13
 
 > Only the validation section is written. Intended use, out-of-scope use, human oversight,
 > fairness audit and data-protection sections are pending ADR-015, ADR-016, ADR-017 and ADR-018.
@@ -83,9 +83,11 @@ time-to-value outputs, not of the data:
 
 1. **Prediction intervals are too narrow.** Observed +90-day closeness falls inside the
    predicted p5–p95 band for 50 % of hires against 90 % nominal; it is 65 % at +30 days.
-   The Monte Carlo interval captures uncertainty about telemetry counts. It does not capture
-   uncertainty about which ties a new hire will form. Until that is fixed, do not present the
-   interval as "90 % likely".
+   The Monte Carlo interval captures uncertainty about telemetry counts. With the default
+   `skill_overlap` edge model it does not capture uncertainty about which ties a new hire will
+   form. Until that is fixed, do not present the interval as "90 % likely". The ADR-012 edge
+   models draw each candidate tie as Bernoulli(p): with `auto`, coverage at +90 days rises to
+   78 % on the synthetic gate data, but the closeness ranking weakens (see the next section).
 2. **Closeness is miscalibrated.** The calibration slope at +90 days is 1.50, against 1.0 for
    perfect calibration: the engine compresses differences between candidates. An isotonic map
    is fitted and reported (`isotonic_map_day_90`), but the engine does not apply it yet.
@@ -100,6 +102,26 @@ time-to-value outputs, not of the data:
 `validation/baselines/synthetic.json`. A drop of more than 0.02 in any gated metric fails the
 gate. The gated metrics are edge AUC, AUC-PR, Brier, +90-day Spearman, ΔR² over the baseline,
 and ICC. `tests/validation/test_backtest.py::TestGate` runs it in CI.
+
+### Candidate edge model (ADR-012)
+
+`SIMULATION_EDGE_MODEL` chooses how the candidate's ties are predicted. The default is still
+the legacy rule (`skill_overlap`): it ties the candidate to every engineer sharing a skill, so
+it over-predicts the number of ties by about 50 %. Each backtest report compares the models in
+`metrics.edge_models`. Synthetic gate data (60 hires, effect 2.5):
+
+| Model | Edge AUC | AUC-PR | Brier | ECE | Predicted / observed ties |
+|---|---|---|---|---|---|
+| `skill_overlap` (default) | 0.825 | 0.672 | 0.207 | 0.194 | 4.49 / 2.98 |
+| heuristic (`auto` on small teams) | 0.781 | 0.672 | 0.180 | 0.064 | 3.52 / 2.98 |
+| learned (logistic, edge hold-out) | 0.735 | 0.657 | 0.190 | 0.067 | 3.36 / 2.98 |
+
+The new models are far better calibrated. They rank ties worse here, but this synthetic world
+generates hires' ties from skill overlap alone, which is exactly the legacy rule. Neither has
+yet been compared on a real organisation's hires.
+
+The simulator shows the predictive model (`auto`) as a beta view next to the default for each
+candidate. The default used everywhere else is unchanged.
 
 ## Fairness (pending ADR-018)
 

@@ -74,6 +74,23 @@ def brier(probs: Sequence[float], labels: Sequence[bool]) -> float | None:
     return None if p.size == 0 else float(np.mean((p - y) ** 2))
 
 
+def expected_calibration_error(
+    probs: Sequence[float], labels: Sequence[bool], n_bins: int = 10
+) -> float | None:
+    """ECE: Σ_b (n_b / n) · |mean predicted − observed rate| over equal-width bins."""
+    p = np.asarray(probs, dtype=float)
+    y = np.asarray(labels, dtype=float)
+    if p.size == 0:
+        return None
+    bins = np.minimum((p * n_bins).astype(int), n_bins - 1)
+    ece = 0.0
+    for b in range(n_bins):
+        mask = bins == b
+        if mask.any():
+            ece += mask.mean() * abs(float(p[mask].mean()) - float(y[mask].mean()))
+    return _r(ece)
+
+
 # ── Association ───────────────────────────────────────────────────────────────
 
 
