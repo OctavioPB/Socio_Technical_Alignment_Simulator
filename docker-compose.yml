@@ -18,7 +18,13 @@ x-airflow-common: &airflow-common
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     # Install STAS runtime deps into the Airflow image at startup
     # scipy/numpy/pydantic-settings: the ADR-019 validation backtest (stas_validation)
-    _PIP_ADDITIONAL_REQUIREMENTS: "neo4j>=5.19 aiokafka>=0.11 networkx>=3.3 scipy>=1.13 numpy>=1.26,<2 pydantic>=2.7 pydantic-settings>=2.2"
+    # anthropic: batched candidate extraction (ADR-013, stas_candidate_profile_extract)
+    _PIP_ADDITIONAL_REQUIREMENTS: "neo4j>=5.19 aiokafka>=0.11 networkx>=3.3 scipy>=1.13 numpy>=1.26,<2 pydantic>=2.7 pydantic-settings>=2.2 anthropic>=0.96,<1"
+    # ADR-013: the extraction DAG calls Claude with the API's model settings
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    NLP_MODEL_ID: ${NLP_MODEL_ID:-claude-opus-5-5}
+    NLP_EFFORT: ${NLP_EFFORT:-medium}
+    REDIS_URL: redis://redis:6379
   volumes:
     - ./pipelines/airflow/dags:/opt/airflow/dags
     - ./pipelines/airflow/operators:/opt/airflow/plugins

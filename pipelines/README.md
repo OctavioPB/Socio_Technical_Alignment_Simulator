@@ -33,7 +33,7 @@ rename or retype a field.
 | DAG | Schedule (UTC) | Purpose |
 |---|---|---|
 | `stas_graph_rebuild` | daily 02:00 | Edge-weight check, centrality snapshot, topology alert |
-| `stas_candidate_profile_extract` | on demand | Candidate extraction pipeline |
+| `stas_candidate_profile_extract` | on demand | Candidate extraction for one candidate or a `candidates` list, through the Claude Message Batches API (ADR-013) |
 | `stas_telemetry_health` | hourly | Consumer lag and DLQ health |
 | `stas_hire_cohort` | Mondays 03:00 | New-hire ramp-up observations (ADR-008) |
 | `stas_validation` | 1st of month 05:00 | Predictive-validation backtest (ADR-019) |
